@@ -9,14 +9,14 @@ import base64
 import hashlib
 import logging
 import secrets
+import socket
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse, urlunparse
 
 import httpx
 import jwt
 from fastapi.responses import RedirectResponse
-from jwt import PyJWKClient
 
 from config import config
 from kb_app_api.errors import APIError
@@ -28,7 +28,6 @@ ISSUER = "https://oauth.telegram.org"
 AUTH_URL = "https://oauth.telegram.org/auth"
 TOKEN_URL = "https://oauth.telegram.org/token"
 JWKS_URL = "https://oauth.telegram.org/.well-known/jwks.json"
-_jwks = PyJWKClient(JWKS_URL)
 _used_handoffs: dict[str, float] = {}
 
 
@@ -145,9 +144,33 @@ async def finish_login(*, code: str, state: str, cookie: str | None) -> Redirect
     return response
 
 
+def _telegram_proxy() -> str | None:
+    """SOCKS the bot already uses. On the host, host.docker.internal is just 127.0.0.1:1080."""
+    raw = (getattr(config, "TELEGRAM_PROXY", None) or "").strip()
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    host = parsed.hostname or ""
+    if host == "host.docker.internal":
+        try:
+            socket.getaddrinfo(host, parsed.port or 1080)
+        except socket.gaierror:
+            port = parsed.port or 1080
+            auth = ""
+            if parsed.username:
+                auth = parsed.username
+                if parsed.password:
+                    auth += f":{parsed.password}"
+                auth += "@"
+            parsed = parsed._replace(netloc=f"{auth}127.0.0.1:{port}")
+            return urlunparse(parsed)
+    return raw
+
+
 async def _exchange(code: str, verifier: str, nonce: str) -> dict[str, Any]:
     client_id = str(config.TELEGRAM_OIDC_CLIENT_ID).strip()
-    async with httpx.AsyncClient(timeout=15) as client:
+    proxy = _telegram_proxy()
+    async with httpx.AsyncClient(timeout=20, proxy=proxy) as client:
         token_response = await client.post(
             TOKEN_URL,
             data={
@@ -159,16 +182,16 @@ async def _exchange(code: str, verifier: str, nonce: str) -> dict[str, Any]:
             },
             auth=(client_id, str(config.TELEGRAM_OIDC_CLIENT_SECRET).strip()),
         )
-    if token_response.status_code != 200:
-        logger.warning("telegram token endpoint returned %s", token_response.status_code)
-        raise APIError("unauthorized", "Telegram не подтвердил вход", status_code=401)
-    id_token = (token_response.json() or {}).get("id_token")
-    if not id_token:
-        raise APIError("unauthorized", "Telegram не подтвердил вход", status_code=401)
-    signing_key = _jwks.get_signing_key_from_jwt(id_token)
+        if token_response.status_code != 200:
+            logger.warning("telegram token endpoint returned %s", token_response.status_code)
+            raise APIError("unauthorized", "Telegram не подтвердил вход", status_code=401)
+        id_token = (token_response.json() or {}).get("id_token")
+        if not id_token:
+            raise APIError("unauthorized", "Telegram не подтвердил вход", status_code=401)
+        signing_key = await _signing_key(client, id_token)
     claims = jwt.decode(
         id_token,
-        signing_key.key,
+        signing_key,
         algorithms=["RS256"],
         audience=client_id,
         issuer=ISSUER,
@@ -176,6 +199,19 @@ async def _exchange(code: str, verifier: str, nonce: str) -> dict[str, Any]:
     if not _same(str(claims.get("nonce") or ""), nonce):
         raise APIError("unauthorized", "Telegram не подтвердил вход", status_code=401)
     return claims
+
+
+async def _signing_key(client: httpx.AsyncClient, token: str):
+    header = jwt.get_unverified_header(token)
+    kid = header.get("kid")
+    response = await client.get(JWKS_URL)
+    if response.status_code != 200:
+        raise APIError("unauthorized", "Telegram не подтвердил вход", status_code=401)
+    for item in response.json().get("keys") or []:
+        if kid and item.get("kid") != kid:
+            continue
+        return jwt.PyJWK.from_dict(item).key
+    raise APIError("unauthorized", "Telegram не подтвердил вход", status_code=401)
 
 
 async def _linked_user(claims: dict[str, Any]) -> dict[str, Any]:
