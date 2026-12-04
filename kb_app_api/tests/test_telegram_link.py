@@ -320,6 +320,58 @@ class TestTelegramLink(unittest.TestCase):
         again = self.client.get("/api/sessions/telegram-focus", headers=headers)
         self.assertEqual(again.json()["session_id"], phone_id)
 
+    def test_oidc_start_and_handoff_require_a_linked_account(self) -> None:
+        import config
+        from kb_app_api.telegram_oidc import _sign
+
+        config.config.TELEGRAM_OIDC_CLIENT_ID = "8588485717"
+        config.config.TELEGRAM_OIDC_CLIENT_SECRET = "test-secret"
+        config.config.TELEGRAM_OIDC_REDIRECT_URI = "https://kbapp.coredan.ru/api/auth/telegram/callback"
+
+        started = self.client.get("/api/auth/telegram/oidc/start", follow_redirects=False)
+        self.assertEqual(started.status_code, 302, started.text)
+        location = started.headers["location"]
+        self.assertIn("https://oauth.telegram.org/auth?", location)
+        self.assertIn("client_id=8588485717", location)
+        self.assertIn("code_challenge=", location)
+        self.assertIn("kbapp.coredan.ru", location)
+
+        owner = self._register("tg-oidc")
+        user_id = owner["user"]["id"]
+        handoff = _sign({
+            "typ": "tg_handoff",
+            "sub": str(user_id),
+            "jti": "oidc-test-jti",
+            "exp": int(__import__("time").time()) + 60,
+        })
+        denied = self.client.post("/api/auth/telegram/oidc/exchange", json={"handoff": handoff})
+        self.assertEqual(denied.status_code, 403, denied.text)
+
+        headers = {"Authorization": f"Bearer {owner['access_token']}"}
+        code = self.client.post("/api/auth/telegram/link", headers=headers).json()["code"]
+
+        import asyncio
+
+        from kb_app_api.telegram_link import accept_link_code
+        from utils.db_helpers import get_db
+
+        async def _bind() -> None:
+            db = await get_db()
+            await accept_link_code(db, code, 828282, "oidc")
+
+        asyncio.run(_bind())
+        linked = _sign({
+            "typ": "tg_handoff",
+            "sub": str(user_id),
+            "jti": "oidc-test-jti-2",
+            "exp": int(__import__("time").time()) + 60,
+        })
+        exchanged = self.client.post("/api/auth/telegram/oidc/exchange", json={"handoff": linked})
+        self.assertEqual(exchanged.status_code, 200, exchanged.text)
+        self.assertTrue(exchanged.json()["access_token"])
+        replay = self.client.post("/api/auth/telegram/oidc/exchange", json={"handoff": linked})
+        self.assertEqual(replay.status_code, 401, replay.text)
+
 
 @unittest.skipUnless(TestClient is not None, "fastapi required")
 class TestMiniAppVault(unittest.TestCase):

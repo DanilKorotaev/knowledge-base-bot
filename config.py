@@ -28,6 +28,9 @@ class Config:
     # Telegram
     TELEGRAM_TOKEN: str = os.getenv("TELEGRAM_TOKEN", "")
     TELEGRAM_BOT_USERNAME: Optional[str] = os.getenv("TELEGRAM_BOT_USERNAME")
+    TELEGRAM_OIDC_CLIENT_ID: Optional[str] = os.getenv("TELEGRAM_OIDC_CLIENT_ID")
+    TELEGRAM_OIDC_CLIENT_SECRET: Optional[str] = os.getenv("TELEGRAM_OIDC_CLIENT_SECRET")
+    TELEGRAM_OIDC_REDIRECT_URI: Optional[str] = os.getenv("TELEGRAM_OIDC_REDIRECT_URI")
     TELEGRAM_PROXY: Optional[str] = os.getenv("TELEGRAM_PROXY")  # SOCKS5/HTTP прокси для Telegram API (например socks5://host.docker.internal:1080)
     
     # Cursor CLI / OpenAI API

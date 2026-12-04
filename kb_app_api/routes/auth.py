@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Cookie, Depends, Query
 from pydantic import BaseModel, Field
 
 from config import config
@@ -44,6 +44,10 @@ class PatchMeBody(BaseModel):
 
 class TelegramWebAppBody(BaseModel):
     init_data: str = Field(..., min_length=10)
+
+
+class TelegramHandoffBody(BaseModel):
+    handoff: str = Field(..., min_length=20)
 
 
 class CreateNcFolderBody(BaseModel):
@@ -89,6 +93,45 @@ async def telegram_webapp(body: TelegramWebAppBody) -> dict[str, Any]:
     user = await db.get_user_by_telegram_id(telegram_id)
     if not user or not user.get("login") or not telegram_linked(user):
         raise APIError("forbidden", LINK_REQUIRED, status_code=403)
+    if user.get("is_allowed") is False:
+        raise APIError("forbidden", "Аккаунт отключён", status_code=403)
+    return await auth_service.issue_tokens(db, user)
+
+
+@router.get("/telegram/oidc/start")
+async def telegram_oidc_start():
+    """Send the browser to Telegram. The return address is fixed in BotFather."""
+    from kb_app_api.telegram_oidc import begin_login
+
+    return begin_login()
+
+
+@router.get("/telegram/callback")
+async def telegram_oidc_callback(
+    code: str = Query(default=""),
+    state: str = Query(default=""),
+    error: str = Query(default=""),
+    kb_tg_oidc: Annotated[str | None, Cookie()] = None,
+):
+    from kb_app_api.telegram_oidc import error_redirect, finish_login
+
+    if error:
+        return error_redirect("denied" if error == "access_denied" else "failed")
+    return await finish_login(code=code, state=state, cookie=kb_tg_oidc)
+
+
+@router.post("/telegram/oidc/exchange")
+async def telegram_oidc_exchange(body: TelegramHandoffBody) -> dict[str, Any]:
+    """Turn the one-time handoff from the callback into the usual login tokens."""
+    from kb_app_api.telegram_link import telegram_linked
+    from kb_app_api.telegram_oidc import take_handoff
+    from utils.db_helpers import get_db
+
+    user_id = take_handoff(body.handoff)
+    db = await get_db()
+    user = await db.get_user_by_id(user_id)
+    if not user or not user.get("login") or not telegram_linked(user):
+        raise APIError("forbidden", "Telegram не привязан к аккаунту", status_code=403)
     if user.get("is_allowed") is False:
         raise APIError("forbidden", "Аккаунт отключён", status_code=403)
     return await auth_service.issue_tokens(db, user)

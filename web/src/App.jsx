@@ -30,8 +30,24 @@ export default function App() {
     let cancel = false;
     (async () => {
       const initData = telegramInitData();
+      const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      const handoff = hash.get("tg");
+      const telegramError = hash.get("tg_error");
+      if (handoff || telegramError) {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
       try {
-        if (initData) {
+        if (handoff) {
+          const next = await api("/api/auth/telegram/oidc/exchange", {
+            method: "POST",
+            body: JSON.stringify({ handoff }),
+          }, null);
+          next.mode = "password";
+          saveAuth(next);
+          if (!cancel) setSession(next);
+        } else if (telegramError) {
+          if (!cancel) setBootError(telegramLoginError(telegramError));
+        } else if (initData) {
           const next = await api("/api/auth/telegram/webapp", {
             method: "POST",
             body: JSON.stringify({ init_data: initData }),
@@ -145,8 +161,22 @@ function Login({ error, onSuccess }) {
       <label>Пароль <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" /></label>
       {message && <p className="error">{message}</p>}
       <button type="submit" className="primary" disabled={busy}>Войти</button>
+      <button
+        type="button"
+        className="ghost"
+        onClick={() => { window.location.href = "/api/auth/telegram/oidc/start"; }}
+      >
+        Войти через Telegram
+      </button>
     </form>
   );
+}
+
+function telegramLoginError(code) {
+  if (code === "link") return "Этот Telegram не привязан к аккаунту. Войдите логином и паролем.";
+  if (code === "denied") return "Вход через Telegram отменён.";
+  if (code === "unavailable") return "Вход через Telegram пока не настроен.";
+  return "Не удалось войти через Telegram.";
 }
 
 function Chats({ wide, telegram, openChat, onOpen, onClose }) {
