@@ -30,6 +30,17 @@ export default function App() {
   const wide = useWide();
 
   useEffect(() => {
+    function onLost() {
+      clearCache();
+      setSession(null);
+      setOpenChat(null);
+      setBootError("Сессия истекла. Войдите снова.");
+    }
+    window.addEventListener("kb-auth-lost", onLost);
+    return () => window.removeEventListener("kb-auth-lost", onLost);
+  }, []);
+
+  useEffect(() => {
     let cancel = false;
     (async () => {
       const initData = telegramInitData();
