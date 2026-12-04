@@ -102,6 +102,7 @@ export const Composer = forwardRef(function Composer({ disabled, status, onSend 
   }
 
   async function startRecording() {
+    setMenu(false);
     setNote("");
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       setNote("Запись голоса в этом браузере недоступна");
@@ -213,6 +214,7 @@ export const Composer = forwardRef(function Composer({ disabled, status, onSend 
 
   return (
     <form className={`composer-panel ${phase === "recording" ? "recording" : ""}`} onSubmit={submit}>
+      {menu && <button type="button" className="scrim" aria-label="Закрыть" onClick={() => setMenu(false)} />}
       {(files.length > 0 || voices.length > 0) && (
         <div className="chips">
           {files.map((item) => (

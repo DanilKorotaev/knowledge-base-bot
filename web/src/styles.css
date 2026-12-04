@@ -175,15 +175,55 @@ label.check { flex-direction: row; align-items: center; gap: 0.55rem; color: var
 }
 .chat-bar h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu { position: relative; }
-.loader { flex: 1; display: flex; align-items: center; justify-content: center; }
-.loader span {
+.loader {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  min-height: 8rem;
+  color: var(--muted);
+}
+.loader p { font-size: 0.92rem; }
+.loader span, .spinner {
   width: 28px;
   height: 28px;
   border: 3px solid var(--fill);
   border-top-color: var(--accent);
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
+  display: inline-block;
+  flex: none;
 }
+.inline-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.inline-note .spinner, .history-more .spinner { width: 16px; height: 16px; border-width: 2px; }
+.history-more {
+  align-self: center;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: default;
+}
+.menu { z-index: 21; }
+.composer-tools { position: relative; z-index: 21; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .menu-pop {
   position: absolute;

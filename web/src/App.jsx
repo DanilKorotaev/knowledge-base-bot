@@ -1,9 +1,12 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, loadAuth, saveAuth } from "./api.js";
+import { appendNewerMessages, clearCache, mergeLatestMessages, readCache, writeCache } from "./cache.js";
 import { Composer, MessageAttachments } from "./Composer.jsx";
 import { applyTheme, loadTheme } from "./theme.js";
 import { Markdown } from "./markdown.jsx";
 import { StructuredUI } from "./StructuredUI.jsx";
+
+const PAGE = 20;
 
 const TABS = [
   ["chats", "Чаты"],
@@ -79,6 +82,7 @@ export default function App() {
         body: JSON.stringify({ refresh_token: current.refresh_token }),
       }).catch(() => {});
     }
+    clearCache();
     saveAuth(null);
     setSession(null);
     setOpenChat(null);
@@ -179,27 +183,142 @@ function telegramLoginError(code) {
   return "Не удалось войти через Telegram.";
 }
 
+function sessionScope(archived) {
+  return archived ? "sessions:archived" : "sessions:active";
+}
+
+function sessionPath(archived, page) {
+  const base = archived ? "/api/sessions/archived" : "/api/sessions";
+  return `${base}?page=${page}&per_page=${PAGE}`;
+}
+
+function mergeSessionPage(existing, pageSessions) {
+  if (!existing.length) return pageSessions;
+  const ids = new Set(pageSessions.map((item) => item.id));
+  const previousIds = new Set(existing.slice(0, pageSessions.length).map((item) => item.id));
+  pageSessions.forEach((item) => previousIds.delete(item.id));
+  const tail = existing.slice(pageSessions.length).filter((item) => !ids.has(item.id) && !previousIds.has(item.id));
+  return [...pageSessions, ...tail];
+}
+
 function Chats({ wide, telegram, openChat, onOpen, onClose }) {
+  const initial = readCache(sessionScope(false));
   const [archived, setArchived] = useState(false);
-  const [sessions, setSessions] = useState([]);
+  const [sessions, setSessions] = useState(initial?.sessions || []);
+  const [total, setTotal] = useState(initial?.total || 0);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState(null);
   const [searching, setSearching] = useState(false);
   const [focusId, setFocusId] = useState(null);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(!initial?.sessions);
+  const [refreshing, setRefreshing] = useState(Boolean(initial?.sessions?.length));
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const pageRef = useRef(1);
+  const totalRef = useRef(initial?.total || 0);
+  const sessionsRef = useRef(sessions);
+  const moreLock = useRef(false);
+  const listGen = useRef(0);
+  const moreRef = useRef(null);
+  sessionsRef.current = sessions;
 
-  async function reload() {
+  useEffect(() => {
+    const scope = sessionScope(archived);
+    const generation = listGen.current + 1;
+    listGen.current = generation;
+    const cached = readCache(scope);
+    pageRef.current = 1;
+    moreLock.current = false;
+    if (cached?.sessions) {
+      setSessions(cached.sessions);
+      setTotal(cached.total || cached.sessions.length);
+      totalRef.current = cached.total || cached.sessions.length;
+      setLoading(false);
+      setRefreshing(true);
+    } else {
+      setSessions([]);
+      setTotal(0);
+      totalRef.current = 0;
+      setLoading(true);
+      setRefreshing(false);
+    }
+    let cancel = false;
+    (async () => {
+      try {
+        const data = await api(sessionPath(archived, 1));
+        if (cancel || listGen.current !== generation) return;
+        const next = data.sessions || [];
+        const nextTotal = data.total ?? next.length;
+        pageRef.current = data.page || 1;
+        totalRef.current = nextTotal;
+        setTotal(nextTotal);
+        setSessions((current) => {
+          const merged = mergeSessionPage(current, next);
+          writeCache(scope, { sessions: merged, total: nextTotal });
+          return merged;
+        });
+        setError("");
+      } catch (err) {
+        if (!cancel) setError(err.message);
+      } finally {
+        if (!cancel) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    })();
+    return () => {
+      cancel = true;
+    };
+  }, [archived, reloadTick]);
+
+  async function loadMore() {
+    if (moreLock.current || results || sessionsRef.current.length >= totalRef.current) return;
+    moreLock.current = true;
+    setLoadingMore(true);
+    const scope = sessionScope(archived);
     try {
-      const path = archived ? "/api/sessions/archived?per_page=100" : "/api/sessions?per_page=100";
-      const data = await api(path);
-      setSessions(data.sessions || []);
-      setError("");
+      const nextPage = pageRef.current + 1;
+      const generation = listGen.current;
+      const data = await api(sessionPath(archived, nextPage));
+      if (listGen.current !== generation) return;
+      const incoming = data.sessions || [];
+      if (!incoming.length) {
+        totalRef.current = sessionsRef.current.length;
+        setTotal(sessionsRef.current.length);
+        return;
+      }
+      pageRef.current = data.page || nextPage;
+      const nextTotal = data.total ?? totalRef.current;
+      totalRef.current = nextTotal;
+      setTotal(nextTotal);
+      setSessions((current) => {
+        const ids = new Set(current.map((item) => item.id));
+        const merged = [...current, ...incoming.filter((item) => !ids.has(item.id))];
+        writeCache(scope, { sessions: merged, total: nextTotal });
+        return merged;
+      });
     } catch (err) {
       setError(err.message);
+    } finally {
+      moreLock.current = false;
+      setLoadingMore(false);
     }
   }
 
-  useEffect(() => { reload(); }, [archived]);
+  const loadMoreRef = useRef(loadMore);
+  loadMoreRef.current = loadMore;
+
+  useEffect(() => {
+    const node = moreRef.current;
+    if (!node || results) return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) loadMoreRef.current();
+    }, { rootMargin: "240px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [results, sessions.length, total, archived, loading]);
 
   useEffect(() => {
     if (!telegram) return undefined;
@@ -246,7 +365,7 @@ function Chats({ wide, telegram, openChat, onOpen, onClose }) {
       method: "POST",
       body: JSON.stringify({ title: "", use_knowledge_base: useKnowledgeBase }),
     });
-    await reload();
+    setReloadTick((value) => value + 1);
     onOpen(data.session);
   }
 
@@ -268,21 +387,32 @@ function Chats({ wide, telegram, openChat, onOpen, onClose }) {
         <button type="button" className={archived ? "on" : ""} onClick={() => setArchived(true)}>Архив</button>
       </div>
       {error && <p className="error">{error}</p>}
-      <div className="list">
-        {(results || sessions).map((item) => (
-          <button key={item.id} type="button" className={`card ${openChat?.id === item.id ? "active" : ""}`} onClick={() => onOpen(item)}>
-            <strong>{item.title}</strong>
-            <time>
-              {formatWhen(item.updated_at)}
-              {!results && archived ? " · архив" : ""}
-              {telegram && String(item.id) === String(focusId) ? " · в этом чате" : ""}
-            </time>
-          </button>
-        ))}
-        {searching && <p className="muted">Ищем…</p>}
-        {!searching && results && !results.length && <p className="muted">Ничего не найдено.</p>}
-        {!searching && !results && !sessions.length && <p className="muted">Пока пусто.</p>}
-      </div>
+      {loading && !sessions.length && !results ? (
+        <Status label={archived ? "Загружаем архив…" : "Загружаем чаты…"} />
+      ) : (
+        <div className="list">
+          {refreshing && !results && <p className="inline-note"><i className="spinner" /> Обновляем чаты…</p>}
+          {(results || sessions).map((item) => (
+            <button key={item.id} type="button" className={`card ${openChat?.id === item.id ? "active" : ""}`} onClick={() => onOpen(item)}>
+              <strong>{item.title}</strong>
+              <time>
+                {formatWhen(item.updated_at)}
+                {!results && archived ? " · архив" : ""}
+                {telegram && String(item.id) === String(focusId) ? " · в этом чате" : ""}
+              </time>
+            </button>
+          ))}
+          {searching && <p className="inline-note"><i className="spinner" /> Ищем…</p>}
+          {!searching && results && !results.length && <p className="muted">Ничего не найдено.</p>}
+          {!searching && !results && !loading && !error && !sessions.length && <p className="muted">Пока пусто.</p>}
+          {!results && sessions.length < total && (
+            <button ref={moreRef} type="button" className="ghost history-more" onClick={loadMore} disabled={loadingMore}>
+              {loadingMore && <i className="spinner" />}
+              {loadingMore ? "Загружаем ещё чаты…" : "Ещё чаты"}
+            </button>
+          )}
+        </div>
+      )}
     </section>
   );
 
@@ -295,7 +425,7 @@ function Chats({ wide, telegram, openChat, onOpen, onClose }) {
       focused={telegram && String(openChat.id) === String(focusId)}
       onFocus={() => setFocusId(String(openChat.id))}
       onClose={onClose}
-      onChanged={reload}
+      onChanged={() => setReloadTick((value) => value + 1)}
     />
   ) : (
     <p className="muted pane">Выберите чат.</p>
@@ -312,45 +442,137 @@ function kbEnabled(session) {
   return session.use_knowledge_base !== false;
 }
 
+function rememberMessages(sessionId, next, hasMore) {
+  const cap = 40;
+  const sliced = next.length > cap ? next.slice(-cap) : next;
+  writeCache(`messages:${sessionId}`, {
+    messages: sliced,
+    has_more_older: next.length > sliced.length || hasMore,
+  });
+}
+
 function ChatThread({ session, archived, telegram, focused, onFocus, onClose, onChanged }) {
-  const [messages, setMessages] = useState([]);
+  const cached = readCache(`messages:${session.id}`);
+  const [messages, setMessages] = useState(cached?.messages || []);
+  const [hasMore, setHasMore] = useState(Boolean(cached?.has_more_older));
   const [title, setTitle] = useState(session.title || "");
   const [useKb, setUseKb] = useState(kbEnabled(session));
   const [menu, setMenu] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cached?.messages?.length);
+  const [refreshing, setRefreshing] = useState(Boolean(cached?.messages?.length));
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const scroller = useRef(null);
   const composerRef = useRef(null);
+  const messagesRef = useRef(messages);
+  const hasMoreRef = useRef(hasMore);
+  const olderLock = useRef(false);
+  const stick = useRef(true);
+  const pendingAnchor = useRef(null);
+  messagesRef.current = messages;
+  hasMoreRef.current = hasMore;
+
+  function publish(next, more) {
+    messagesRef.current = next;
+    hasMoreRef.current = more;
+    setMessages(next);
+    setHasMore(more);
+    rememberMessages(session.id, next, more);
+  }
 
   useEffect(() => {
     let cancel = false;
     setTitle(session.title || "");
     setUseKb(kbEnabled(session));
     setMenu(false);
-    setMessages([]);
-    setLoading(true);
     setError("");
-    api(`/api/sessions/${session.id}/messages?limit=100`)
+    stick.current = true;
+    const stored = readCache(`messages:${session.id}`);
+    if (stored?.messages?.length) {
+      setMessages(stored.messages);
+      setHasMore(Boolean(stored.has_more_older));
+      setLoading(false);
+      setRefreshing(true);
+    } else {
+      setMessages([]);
+      setHasMore(false);
+      setLoading(true);
+      setRefreshing(false);
+    }
+    api(`/api/sessions/${session.id}/messages?limit=${PAGE}`)
       .then((data) => {
-        if (!cancel) setMessages(data.messages || []);
+        if (cancel) return;
+        const next = mergeLatestMessages(messagesRef.current, data.messages || []);
+        publish(next, Boolean(data.has_more_older));
       })
       .catch((err) => {
         if (!cancel) setError(err.message);
       })
       .finally(() => {
-        if (!cancel) setLoading(false);
+        if (!cancel) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       });
     return () => {
       cancel = true;
     };
   }, [session.id]);
 
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (!node) return;
+    const anchor = pendingAnchor.current;
+    if (anchor) {
+      pendingAnchor.current = null;
+      node.scrollTop = node.scrollHeight - anchor.height + anchor.top;
+      return;
+    }
+    if (stick.current) node.scrollTop = node.scrollHeight;
+  }, [messages, loading]);
+
   useEffect(() => {
     const node = scroller.current;
-    if (node && !loading) node.scrollTop = node.scrollHeight;
-  }, [messages, loading]);
+    if (!node) return undefined;
+    function onScroll() {
+      const gap = node.scrollHeight - node.scrollTop - node.clientHeight;
+      stick.current = gap < 96;
+      const overflow = node.scrollHeight > node.clientHeight + 24;
+      if (overflow && node.scrollTop < 72) loadOlder();
+    }
+    node.addEventListener("scroll", onScroll, { passive: true });
+    return () => node.removeEventListener("scroll", onScroll);
+  }, [session.id, hasMore, loadingOlder, loading]);
+
+  async function loadOlder() {
+    if (olderLock.current || !hasMoreRef.current || loading) return;
+    const oldest = messagesRef.current[0];
+    if (!oldest) return;
+    olderLock.current = true;
+    setLoadingOlder(true);
+    stick.current = false;
+    const node = scroller.current;
+    const snapshot = node ? { height: node.scrollHeight, top: node.scrollTop } : null;
+    try {
+      const data = await api(`/api/sessions/${session.id}/messages?limit=${PAGE}&before=${encodeURIComponent(oldest.id)}`);
+      const older = data.messages || [];
+      if (!older.length) {
+        publish(messagesRef.current, false);
+        return;
+      }
+      pendingAnchor.current = snapshot;
+      const ids = new Set(messagesRef.current.map((message) => String(message.id)));
+      const prefix = older.filter((message) => !ids.has(String(message.id)));
+      publish([...prefix, ...messagesRef.current], Boolean(data.has_more_older));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      olderLock.current = false;
+      setLoadingOlder(false);
+    }
+  }
 
   async function sendDraft({ text, files, voices }) {
     setBusy(true);
@@ -370,7 +592,8 @@ function ChatThread({ session, archived, telegram, focused, onFocus, onClose, on
         structuredUi: true,
         body,
       });
-      setMessages(data.messages || []);
+      stick.current = true;
+      publish(appendNewerMessages(messagesRef.current, data.messages || []), hasMoreRef.current);
       onChanged();
     } catch (err) {
       setError(err.message);
@@ -431,6 +654,7 @@ function ChatThread({ session, archived, telegram, focused, onFocus, onClose, on
       }}
     >
       {dragOver && <div className="drop-overlay">Отпустите файлы</div>}
+      {menu && <button type="button" className="scrim" aria-label="Закрыть меню" onClick={() => setMenu(false)} />}
       <header className="chat-bar">
         <button type="button" className="icon" onClick={onClose} aria-label="Назад">←</button>
         <h2>{title}</h2>
@@ -465,12 +689,17 @@ function ChatThread({ session, archived, telegram, focused, onFocus, onClose, on
         </div>
       </header>
       <div className="messages" ref={scroller}>
-        {loading && (
-          <div className="loader" role="status" aria-label="Загрузка">
-            <span />
-          </div>
+        {loading && !messages.length && <Status label="Загружаем переписку…" />}
+        {!loading && refreshing && messages.length > 0 && (
+          <p className="inline-note"><i className="spinner" /> Обновляем переписку…</p>
         )}
-        {!loading && messages.map((message) => (
+        {hasMore && (
+          <button type="button" className="ghost history-more" onClick={loadOlder} disabled={loadingOlder || loading}>
+            {loadingOlder && <i className="spinner" />}
+            {loadingOlder ? "Загружаем предыдущие сообщения…" : "Предыдущие сообщения"}
+          </button>
+        )}
+        {messages.map((message) => (
           <article key={message.id} className={`bubble ${message.role === "user" ? "user" : "assistant"}`}>
             <header>
               <span>{message.role === "user" ? "Вы" : "Ассистент"}</span>
@@ -492,7 +721,8 @@ function ChatThread({ session, archived, telegram, focused, onFocus, onClose, on
                       method: "POST",
                       body: JSON.stringify(event),
                     });
-                    setMessages(data.messages || []);
+                    stick.current = true;
+                    publish(appendNewerMessages(messagesRef.current, data.messages || []), hasMoreRef.current);
                   } catch (err) {
                     setError(err.message);
                   } finally {
@@ -566,22 +796,38 @@ function isActionBoard(board) {
 }
 
 function BoardList({ surface }) {
-  const [boards, setBoards] = useState([]);
-  const [presets, setPresets] = useState([]);
+  const cached = readCache("boards");
+  const [boards, setBoards] = useState(cached?.boards || []);
+  const [presets, setPresets] = useState(cached?.presets || []);
   const [selected, setSelected] = useState(null);
   const [period, setPeriod] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(!cached);
+  const [refreshing, setRefreshing] = useState(Boolean(cached));
+  const [opening, setOpening] = useState(false);
+  const [detailBusy, setDetailBusy] = useState(false);
 
   async function reload() {
-    const [boardData, archivedData, presetData] = await Promise.all([
-      api("/api/boards"),
-      api("/api/boards/archived"),
-      api("/api/boards/presets"),
-    ]);
-    const active = boardData.boards || [];
-    const archived = (archivedData.boards || []).map((board) => ({ ...board, archived: true }));
-    setBoards([...active, ...archived]);
-    setPresets(presetData.presets || []);
+    if (!readCache("boards")) setLoading(true);
+    else setRefreshing(true);
+    try {
+      const [boardData, archivedData, presetData] = await Promise.all([
+        api("/api/boards"),
+        api("/api/boards/archived"),
+        api("/api/boards/presets"),
+      ]);
+      const active = boardData.boards || [];
+      const archived = (archivedData.boards || []).map((board) => ({ ...board, archived: true }));
+      const nextBoards = [...active, ...archived];
+      const nextPresets = presetData.presets || [];
+      setBoards(nextBoards);
+      setPresets(nextPresets);
+      writeCache("boards", { boards: nextBoards, presets: nextPresets });
+      setError("");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }
 
   useEffect(() => {
@@ -593,22 +839,44 @@ function BoardList({ surface }) {
 
   async function open(board, nextPeriod = period) {
     const query = nextPeriod ? `?period=${encodeURIComponent(nextPeriod)}` : "";
-    const detail = await api(`/api/boards/${board.id}${query}`);
-    setSelected(detail);
+    if (selected) setDetailBusy(true);
+    else setOpening(true);
+    setError("");
+    try {
+      const detail = await api(`/api/boards/${board.id}${query}`);
+      setSelected(detail);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setOpening(false);
+      setDetailBusy(false);
+    }
   }
 
   async function refresh() {
     if (!selected?.board?.id) return;
     const query = period ? `?period=${encodeURIComponent(period)}` : "";
-    const detail = await api(`/api/boards/${selected.board.id}/refresh${query}`, { method: "POST" });
-    setSelected(detail);
+    setDetailBusy(true);
+    setError("");
+    try {
+      const detail = await api(`/api/boards/${selected.board.id}/refresh${query}`, { method: "POST" });
+      setSelected(detail);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDetailBusy(false);
+    }
   }
 
   return (
     <section>
       <h1>{surface === "actions" ? "Экшены" : "Обзор"}</h1>
       {error && <p className="error">{error}</p>}
-      {selected ? (
+      {loading && !visible.length && !catalog.length ? (
+        <Status label={surface === "actions" ? "Загружаем экшены…" : "Загружаем обзор…"} />
+      ) : opening ? (
+        <Status label={surface === "actions" ? "Открываем экшен…" : "Открываем обзор…"} />
+      ) : selected ? (
         <div className="list">
           <div className="toolbar">
             <button type="button" className="ghost" onClick={() => setSelected(null)}>Назад</button>
@@ -625,6 +893,7 @@ function BoardList({ surface }) {
             <button type="button" className="ghost" onClick={() => { setPeriod("all"); open(selected.board, "all").catch((err) => setError(err.message)); }}>Всё</button>
             <button type="button" className="ghost" onClick={refresh}>Обновить</button>
           </div>
+          {detailBusy && <p className="inline-note"><i className="spinner" /> Обновляем…</p>}
           <h2>{selected.board?.title || selected.title}</h2>
           {(selected.board?.subtitle) && <p className="muted">{selected.board.subtitle}</p>}
           <StructuredUI document={selected.document || selected.rendered_document} onEvent={null} />
@@ -672,7 +941,8 @@ function BoardList({ surface }) {
               </button>
             </div>
           ))}
-          {!visible.length && !catalog.length && <p className="muted">Пока пусто.</p>}
+          {refreshing && <p className="inline-note"><i className="spinner" /> Обновляем…</p>}
+          {!loading && !error && !visible.length && !catalog.length && <p className="muted">Пока пусто.</p>}
         </div>
       )}
     </section>
@@ -740,6 +1010,15 @@ function Settings({ session, onLogout, onUser }) {
       {message && <p className="muted">{message}</p>}
       <button type="button" className="ghost" onClick={onLogout}>Выйти</button>
     </section>
+  );
+}
+
+function Status({ label }) {
+  return (
+    <div className="loader" role="status">
+      <span />
+      <p>{label}</p>
+    </div>
   );
 }
 
