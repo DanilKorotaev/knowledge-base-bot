@@ -36,6 +36,22 @@ function parseBlocks(source) {
       blocks.push({ kind: "code", text: code.join("\n") });
       continue;
     }
+    if (isThematicBreak(line)) {
+      flush();
+      blocks.push({ kind: "rule" });
+      index += 1;
+      continue;
+    }
+    if (line.trim().startsWith(">")) {
+      flush();
+      const quote = [];
+      while (index < lines.length && lines[index].trim().startsWith(">")) {
+        quote.push(lines[index].trim().replace(/^>\s?/, ""));
+        index += 1;
+      }
+      blocks.push({ kind: "quote", text: quote.join("\n") });
+      continue;
+    }
     if (isTableLine(line) && index + 1 < lines.length && isSeparator(lines[index + 1])) {
       flush();
       const header = splitCells(line);
@@ -61,6 +77,14 @@ function normalizeLine(line) {
     .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D\u2500]/g, "-");
 }
 
+function isThematicBreak(line) {
+  const compact = line.trim().replace(/ /g, "");
+  if (compact.length < 3) return false;
+  const marker = compact[0];
+  if (!"-*_−–—".includes(marker)) return false;
+  return [...compact].every((char) => char === marker);
+}
+
 function isTableLine(line) {
   const trimmed = line.trim();
   let pipes = 0;
@@ -82,6 +106,16 @@ function splitCells(line) {
 }
 
 function Block({ block }) {
+  if (block.kind === "rule") return <hr />;
+  if (block.kind === "quote") {
+    return (
+      <blockquote>
+        {block.text.split("\n").map((line, index) => (
+          <p key={index}>{inline(line)}</p>
+        ))}
+      </blockquote>
+    );
+  }
   if (block.kind === "code") {
     return (
       <pre>
@@ -149,12 +183,13 @@ function TextBlock({ text }) {
   }
 
   for (const line of lines) {
-    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     const item = /^\s*(?:[-*+]|\d+\.)\s+(.*)$/.exec(line);
     if (heading) {
       flushParagraph();
       flushList();
-      const Tag = heading[1].length === 1 ? "h3" : heading[1].length === 2 ? "h4" : "h5";
+      const level = heading[1].length;
+      const Tag = level <= 2 ? "h3" : level === 3 ? "h4" : level === 4 ? "h5" : "h6";
       out.push(<Tag key={out.length}>{inline(heading[2])}</Tag>);
       continue;
     }

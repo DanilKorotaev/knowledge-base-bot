@@ -258,6 +258,28 @@ label.check { flex-direction: row; align-items: center; gap: 0.55rem; color: var
   background: var(--panel);
 }
 .bubble.user { margin-left: auto; background: var(--mine); color: var(--mine-ink); }
+.bubble.external { max-width: 100%; background: var(--fill); }
+.bubble.external header span { font-weight: 650; }
+.bubble.external .avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--panel);
+}
+.bubble.external .avatar.mark {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.external-detail {
+  margin: 0.35rem 0 0;
+  white-space: pre-wrap;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.86rem;
+}
 .changed-files { margin-top: 0.55rem; }
 .changed-toggle {
   display: flex;
@@ -399,7 +421,12 @@ label.check { flex-direction: row; align-items: center; gap: 0.55rem; color: var
 .msg-files a { color: inherit; }
 
 .md { line-height: 1.45; overflow-wrap: anywhere; }
-.md p, .md ul, .md ol, .md pre, .md h3, .md h4, .md h5 { margin: 0.35rem 0; }
+.md p, .md ul, .md ol, .md pre, .md h3, .md h4, .md h5, .md h6, .md blockquote { margin: 0.35rem 0; }
+.md h3 { font-size: 1.15rem; }
+.md h4 { font-size: 1.05rem; }
+.md h5, .md h6 { font-size: 0.95rem; }
+.md hr { width: 100%; border: 0; border-top: 1px solid var(--line); margin: 0.75rem 0; }
+.md blockquote { padding: 0.2rem 0 0.2rem 0.7rem; border-left: 3px solid var(--accent); color: var(--muted); }
 .md ul, .md ol { padding-left: 1.2rem; }
 .md pre, .md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86em; }
 .md pre {
@@ -411,7 +438,18 @@ label.check { flex-direction: row; align-items: center; gap: 0.55rem; color: var
 .md-table { max-width: 100%; overflow-x: auto; margin: 0.4rem 0; }
 .md a { color: inherit; }
 
-.sui { display: flex; flex-direction: column; gap: 0.7rem; }
+.sui { display: flex; flex-direction: column; gap: 0.7rem; margin-top: 0.45rem; }
+.sui-row-btn {
+  display: flex;
+  width: 100%;
+  padding: 0.65rem 0.75rem;
+  border-radius: 12px;
+  background: var(--fill);
+  color: var(--ink);
+  text-align: left;
+}
+.sui-row-btn strong, .sui-row-btn small { display: block; }
+.sui-row-btn small { color: var(--muted); font-size: 0.8rem; }
 .sui-stack { display: flex; flex-direction: column; gap: 0.55rem; }
 .sui-row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
 .sui-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }

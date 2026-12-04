@@ -23,7 +23,7 @@ export async function api(path, options = {}, session = loadAuth()) {
     headers["Content-Type"] = "application/json";
   }
   if (session?.access_token) headers.Authorization = `Bearer ${session.access_token}`;
-  if (options.structuredUi) headers["X-KB-Structured-UI"] = "1";
+  if (options.structuredUi !== false) headers["X-KB-Structured-UI"] = "1";
 
   let response = await fetch(path, { ...options, headers });
   if (response.status === 401 && session?.refresh_token && !options._retried) {

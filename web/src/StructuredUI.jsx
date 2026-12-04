@@ -5,7 +5,7 @@ function textOf(node) {
   return node.text || node.label || "";
 }
 
-export function StructuredUI({ document, onEvent, busy }) {
+export function StructuredUI({ document, onEvent, busy, interactive = true }) {
   const screen = document?.screen || document;
   const [values, setValues] = useState({});
   if (!screen || typeof screen !== "object") return null;
@@ -20,6 +20,11 @@ export function StructuredUI({ document, onEvent, busy }) {
   }
 
   async function fire(node, extra) {
+    const url = node.action?.url || node.url;
+    if (!node.action_id && url && /^https?:\/\//.test(url)) {
+      window.open(url, "_blank", "noopener");
+      return;
+    }
     if (!onEvent || !node.action_id) return;
     const payloadValues = node.submit ? { ...values, ...extra } : extra;
     await onEvent({
@@ -32,12 +37,12 @@ export function StructuredUI({ document, onEvent, busy }) {
 
   return (
     <div className="sui">
-      <Node node={screen} valueOf={currentValue} setValue={setValue} fire={fire} busy={busy} />
+      <Node node={screen} valueOf={currentValue} setValue={setValue} fire={fire} busy={busy} interactive={interactive} />
     </div>
   );
 }
 
-function Node({ node, valueOf, setValue, fire, busy }) {
+function Node({ node, valueOf, setValue, fire, busy, interactive }) {
   if (!node || typeof node !== "object") return null;
   const type = node.type;
   if (type === "vstack" || type === "hstack") {
@@ -47,7 +52,7 @@ function Node({ node, valueOf, setValue, fire, busy }) {
     return (
       <div className={className}>
         {children.map((child) => (
-          <Node key={child.id} node={child} valueOf={valueOf} setValue={setValue} fire={fire} busy={busy} />
+          <Node key={child.id} node={child} valueOf={valueOf} setValue={setValue} fire={fire} busy={busy} interactive={interactive} />
         ))}
       </div>
     );
@@ -81,8 +86,18 @@ function Node({ node, valueOf, setValue, fire, busy }) {
   if (type === "file") return <p className="muted">{node.name || node.label || "Файл"}</p>;
   if (type === "button") {
     return (
-      <button type="button" disabled={busy} onClick={() => fire(node)}>
+      <button type="button" className="primary" disabled={busy || !interactive} onClick={() => fire(node)}>
         {node.label}
+      </button>
+    );
+  }
+  if (type === "list_row") {
+    return (
+      <button type="button" className="sui-row-btn" disabled={busy || (!interactive && !node.url && !node.action?.url)} onClick={() => fire(node)}>
+        <span>
+          <strong>{node.label || node.text}</strong>
+          {node.label && node.text ? <small>{node.text}</small> : null}
+        </span>
       </button>
     );
   }
@@ -90,7 +105,7 @@ function Node({ node, valueOf, setValue, fire, busy }) {
     return (
       <div className="sui-stack">
         <p>{node.text}</p>
-        <button type="button" disabled={busy} onClick={() => fire(node, { confirmed: true })}>
+        <button type="button" className="primary" disabled={busy || !interactive} onClick={() => fire(node, { confirmed: true })}>
           {node.label}
         </button>
       </div>

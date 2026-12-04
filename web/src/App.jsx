@@ -700,20 +700,24 @@ function ChatThread({ session, archived, telegram, focused, onFocus, onClose, on
           </button>
         )}
         {messages.map((message) => (
+          message.role === "external" ? (
+            <ExternalMessage key={message.id} message={message} />
+          ) : (
           <article key={message.id} className={`bubble ${message.role === "user" ? "user" : "assistant"}`}>
             <header>
-              <span>{message.role === "user" ? "Вы" : "Ассистент"}</span>
+              <span>{messageLabel(message)}</span>
               <time>{formatWhen(message.created_at)}</time>
             </header>
             <Markdown text={message.content} />
             <MessageAttachments attachments={message.attachments} />
-            {message.role !== "user" && message.related_changed_files?.length > 0 && (
+            {message.role === "assistant" && message.related_changed_files?.length > 0 && (
               <ChangedFiles files={message.related_changed_files} source={message.related_changed_files_source} />
             )}
-            {message.structured_ui && (
+            {message.role === "assistant" && message.structured_ui && (
               <StructuredUI
                 document={message.structured_ui}
                 busy={busy}
+                interactive={String(message.id) === String(livePanelId(messages))}
                 onEvent={async (event) => {
                   setBusy(true);
                   try {
@@ -732,11 +736,53 @@ function ChatThread({ session, archived, telegram, focused, onFocus, onClose, on
               />
             )}
           </article>
+          )
         ))}
       </div>
       {error && <p className="error composer-error">{error}</p>}
       <Composer ref={composerRef} disabled={busy} status={busy ? "Отправка…" : ""} onSend={sendDraft} />
     </section>
+  );
+}
+
+function messageLabel(message) {
+  if (message.role === "user") return "Вы";
+  if (message.role === "system") return "Система";
+  return "Ассистент";
+}
+
+function livePanelId(messages) {
+  const panel = [...messages].reverse().find((message) => message.role === "assistant" && message.structured_ui);
+  return panel?.id ?? null;
+}
+
+function ExternalMessage({ message }) {
+  const [open, setOpen] = useState(false);
+  const external = message.external || {};
+  const summary = String(external.summary || message.content || "").trim();
+  const detail = String(external.detail || "").trim();
+  const links = Array.isArray(external.links) ? external.links : [];
+  const label = external.participant?.label || external.source || "Входящее";
+  const avatar = external.participant?.avatar_url || "";
+  const showAvatar = /^https?:\/\//.test(avatar);
+  return (
+    <article className="bubble external">
+      <header>
+        {showAvatar ? <img className="avatar" src={avatar} alt="" /> : <span className="avatar mark" aria-hidden="true">↓</span>}
+        <span>{label}</span>
+        <time>{formatWhen(message.created_at)}</time>
+      </header>
+      {summary && <p>{summary}</p>}
+      {(detail || links.length > 0) && (
+        <button type="button" className="ghost" onClick={() => setOpen((value) => !value)}>
+          {open ? "Скрыть подробности" : "Подробности"}
+        </button>
+      )}
+      {open && detail && <pre className="external-detail">{detail}</pre>}
+      {open && links.map((link) => (
+        <a key={link.url} href={link.url} target="_blank" rel="noreferrer">{link.title || link.url}</a>
+      ))}
+    </article>
   );
 }
 
