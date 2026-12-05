@@ -99,11 +99,14 @@ async def telegram_webapp(body: TelegramWebAppBody) -> dict[str, Any]:
 
 
 @router.get("/telegram/oidc/start")
-async def telegram_oidc_start():
-    """Send the browser to Telegram. The return address is fixed in BotFather."""
+async def telegram_oidc_start(client: str = Query(default="")):
+    """Send the browser to Telegram. The return address is fixed in BotFather.
+
+    client=app asks for the native return. The scheme comes from server config.
+    """
     from kb_app_api.telegram_oidc import begin_login
 
-    return begin_login()
+    return begin_login(client)
 
 
 @router.get("/telegram/callback")
@@ -116,7 +119,7 @@ async def telegram_oidc_callback(
     from kb_app_api.telegram_oidc import error_redirect, finish_login
 
     if error:
-        return error_redirect("denied" if error == "access_denied" else "failed")
+        return error_redirect("denied" if error == "access_denied" else "failed", kb_tg_oidc)
     return await finish_login(code=code, state=state, cookie=kb_tg_oidc)
 
 
@@ -250,7 +253,13 @@ async def create_nc_folder(
 
 @router.get("/signup-status")
 async def signup_status() -> dict[str, Any]:
-    return {"open_signup": bool(config.KB_APP_OPEN_SIGNUP)}
+    from kb_app_api.telegram_oidc import app_login_available, configured
+
+    return {
+        "open_signup": bool(config.KB_APP_OPEN_SIGNUP),
+        "telegram_login": configured(),
+        "telegram_app_login": app_login_available(),
+    }
 
 
 @router.post("/telegram/link")

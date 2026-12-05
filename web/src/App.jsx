@@ -149,6 +149,20 @@ function Login({ error, onSuccess }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(error || "");
+  const [telegramLogin, setTelegramLogin] = useState(false);
+
+  useEffect(() => {
+    let gone = false;
+    fetch("/api/auth/signup-status")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (!gone && data?.telegram_login) setTelegramLogin(true);
+      })
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, []);
 
   async function submit(event) {
     event.preventDefault();
@@ -176,13 +190,15 @@ function Login({ error, onSuccess }) {
       <label>Пароль <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" /></label>
       {message && <p className="error">{message}</p>}
       <button type="submit" className="primary" disabled={busy}>Войти</button>
-      <button
-        type="button"
-        className="ghost"
-        onClick={() => { window.location.href = "/api/auth/telegram/oidc/start"; }}
-      >
-        Войти через Telegram
-      </button>
+      {telegramLogin && (
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => { window.location.href = "/api/auth/telegram/oidc/start"; }}
+        >
+          Войти через Telegram
+        </button>
+      )}
     </form>
   );
 }

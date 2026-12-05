@@ -31,6 +31,9 @@ class Config:
     TELEGRAM_OIDC_CLIENT_ID: Optional[str] = os.getenv("TELEGRAM_OIDC_CLIENT_ID")
     TELEGRAM_OIDC_CLIENT_SECRET: Optional[str] = os.getenv("TELEGRAM_OIDC_CLIENT_SECRET")
     TELEGRAM_OIDC_REDIRECT_URI: Optional[str] = os.getenv("TELEGRAM_OIDC_REDIRECT_URI")
+    # Custom scheme of the app this server was built for, without ://.
+    # Must match the app's URL scheme. Empty disables the native return.
+    KB_APP_OIDC_APP_SCHEME: Optional[str] = os.getenv("KB_APP_OIDC_APP_SCHEME")
     TELEGRAM_PROXY: Optional[str] = os.getenv("TELEGRAM_PROXY")  # SOCKS5/HTTP прокси для Telegram API (например socks5://host.docker.internal:1080)
     
     # Cursor CLI / OpenAI API

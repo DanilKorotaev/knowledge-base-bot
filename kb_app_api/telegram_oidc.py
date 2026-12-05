@@ -8,11 +8,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+import re
 import secrets
 import socket
 import time
 from typing import Any
-from urllib.parse import urlencode, urlparse, urlunparse
+from urllib.parse import quote, urlencode, urlparse, urlunparse
 
 import httpx
 import jwt
@@ -28,11 +29,26 @@ ISSUER = "https://oauth.telegram.org"
 AUTH_URL = "https://oauth.telegram.org/auth"
 TOKEN_URL = "https://oauth.telegram.org/token"
 JWKS_URL = "https://oauth.telegram.org/.well-known/jwks.json"
+_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]{0,63}$")
+_BLOCKED_SCHEMES = frozenset({"http", "https", "javascript", "data", "file", "blob", "about"})
+_ERRORS = frozenset({"link", "denied", "failed", "unavailable"})
 _used_handoffs: dict[str, float] = {}
 
 
 def configured() -> bool:
     return bool((config.TELEGRAM_OIDC_CLIENT_ID or "").strip() and (config.TELEGRAM_OIDC_CLIENT_SECRET or "").strip())
+
+
+def app_scheme() -> str | None:
+    """Scheme from server config only. A query parameter must not choose it."""
+    raw = (getattr(config, "KB_APP_OIDC_APP_SCHEME", None) or "").strip().lower()
+    if not raw or raw in _BLOCKED_SCHEMES or not _SCHEME_RE.fullmatch(raw):
+        return None
+    return raw
+
+
+def app_login_available() -> bool:
+    return configured() and app_scheme() is not None
 
 
 def redirect_uri() -> str:
@@ -57,8 +73,9 @@ def _cookie_secret() -> str:
     return secret
 
 
-def begin_login() -> RedirectResponse:
-    if not configured():
+def begin_login(client: str = "") -> RedirectResponse:
+    native = client == "app"
+    if not configured() or (native and not app_scheme()):
         return RedirectResponse("/app/#tg_error=unavailable", status_code=302)
     state = secrets.token_urlsafe(24)
     nonce = secrets.token_urlsafe(24)
@@ -67,6 +84,7 @@ def begin_login() -> RedirectResponse:
     now = int(time.time())
     cookie = _sign({
         "typ": "tg_oidc",
+        "client": "app" if native else "web",
         "state": state,
         "nonce": nonce,
         "verifier": verifier,
@@ -108,8 +126,8 @@ def _read_cookie(raw: str | None) -> dict[str, Any]:
     return payload
 
 
-def error_redirect(code: str) -> RedirectResponse:
-    response = RedirectResponse(f"/app/#tg_error={code}", status_code=302)
+def error_redirect(code: str, cookie: str | None = None) -> RedirectResponse:
+    response = RedirectResponse(_finish_target(_client_of(cookie), error=code), status_code=302)
     response.delete_cookie(COOKIE, path="/")
     return response
 
@@ -120,16 +138,16 @@ async def finish_login(*, code: str, state: str, cookie: str | None) -> Redirect
     except APIError:
         return error_redirect("failed")
     if not code or not state or not _same(str(pending.get("state") or ""), state):
-        return error_redirect("failed")
+        return error_redirect("failed", cookie)
     try:
         claims = await _exchange(code, str(pending["verifier"]), str(pending["nonce"]))
         user = await _linked_user(claims)
     except APIError as exc:
         logger.info("telegram oidc login rejected: %s", exc.code)
-        return error_redirect("link" if exc.code == "link_required" else "failed")
+        return error_redirect("link" if exc.code == "link_required" else "failed", cookie)
     except Exception:
         logger.exception("telegram oidc login failed")
-        return error_redirect("failed")
+        return error_redirect("failed", cookie)
 
     now = int(time.time())
     handoff = _sign({
@@ -139,9 +157,36 @@ async def finish_login(*, code: str, state: str, cookie: str | None) -> Redirect
         "iat": now,
         "exp": now + 60,
     })
-    response = RedirectResponse(f"/app/#tg={handoff}", status_code=302)
+    response = RedirectResponse(
+        _finish_target(str(pending.get("client") or "web"), handoff=handoff),
+        status_code=302,
+    )
     response.delete_cookie(COOKIE, path="/")
     return response
+
+
+def _client_of(cookie: str | None) -> str:
+    if not cookie:
+        return "web"
+    try:
+        client = str(_read_cookie(cookie).get("client") or "web")
+    except APIError:
+        return "web"
+    return "app" if client == "app" else "web"
+
+
+def _finish_target(client: str, *, handoff: str = "", error: str = "") -> str:
+    code = error if error in _ERRORS else "failed"
+    if client == "app":
+        scheme = app_scheme()
+        if scheme and handoff:
+            return f"{scheme}://telegram-auth?handoff={quote(handoff, safe='')}"
+        if scheme:
+            return f"{scheme}://telegram-auth?error={code}"
+        code = "unavailable"
+    if handoff:
+        return f"/app/#tg={quote(handoff, safe='')}"
+    return f"/app/#tg_error={code}"
 
 
 def _telegram_proxy() -> str | None:

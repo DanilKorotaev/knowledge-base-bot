@@ -13,7 +13,7 @@
 
 | Method | Path | Notes |
 |--------|------|--------|
-| GET | `/api/auth/signup-status` | public |
+| GET | `/api/auth/signup-status` | public. `open_signup`, `telegram_login`, `telegram_app_login`. Booleans only, no secrets and no app scheme |
 | POST | `/api/auth/register` | may provision NC user |
 | POST | `/api/auth/login` | mint App Password if missing |
 | POST | `/api/auth/refresh` | |

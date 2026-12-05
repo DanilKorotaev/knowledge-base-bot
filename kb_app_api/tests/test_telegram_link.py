@@ -372,6 +372,71 @@ class TestTelegramLink(unittest.TestCase):
         replay = self.client.post("/api/auth/telegram/oidc/exchange", json={"handoff": linked})
         self.assertEqual(replay.status_code, 401, replay.text)
 
+    def test_native_return_scheme_comes_from_the_server(self) -> None:
+        import jwt
+
+        import config
+        from kb_app_api.telegram_oidc import COOKIE
+
+        config.config.TELEGRAM_OIDC_CLIENT_ID = "8588485717"
+        config.config.TELEGRAM_OIDC_CLIENT_SECRET = "test-secret"
+        config.config.TELEGRAM_OIDC_REDIRECT_URI = "https://kbapp.coredan.ru/api/auth/telegram/callback"
+        config.config.KB_APP_OIDC_APP_SCHEME = ""
+        try:
+            hidden = self.client.get("/api/auth/signup-status")
+            self.assertEqual(hidden.status_code, 200, hidden.text)
+            self.assertTrue(hidden.json()["telegram_login"])
+            self.assertFalse(hidden.json()["telegram_app_login"])
+
+            blocked = self.client.get(
+                "/api/auth/telegram/oidc/start",
+                params={"client": "app", "scheme": "javascript"},
+                follow_redirects=False,
+            )
+            self.assertEqual(blocked.headers["location"], "/app/#tg_error=unavailable")
+
+            config.config.KB_APP_OIDC_APP_SCHEME = "MyApp"
+            shown = self.client.get("/api/auth/signup-status")
+            body = shown.json()
+            self.assertTrue(body["telegram_app_login"])
+            self.assertNotIn("myapp", shown.text.lower())
+
+            self.client.cookies.clear()
+            started = self.client.get(
+                "/api/auth/telegram/oidc/start",
+                params={"client": "app", "scheme": "javascript"},
+                follow_redirects=False,
+            )
+            self.assertIn("https://oauth.telegram.org/auth?", started.headers["location"])
+            self.assertNotIn("javascript", started.headers["location"])
+            raw = started.cookies[COOKIE]
+            pending = jwt.decode(raw, "tg-link-jwt", algorithms=["HS256"])
+            self.assertEqual(pending["client"], "app")
+            self.assertNotIn("scheme", pending)
+
+            denied = self.client.get(
+                "/api/auth/telegram/callback",
+                params={"error": "access_denied"},
+                cookies={COOKIE: raw},
+                follow_redirects=False,
+            )
+            self.assertEqual(denied.headers["location"], "myapp://telegram-auth?error=denied")
+
+            self.client.cookies.clear()
+            web = self.client.get("/api/auth/telegram/oidc/start", follow_redirects=False)
+            web_back = self.client.get(
+                "/api/auth/telegram/callback",
+                params={"error": "access_denied"},
+                cookies={COOKIE: web.cookies[COOKIE]},
+                follow_redirects=False,
+            )
+            self.assertEqual(web_back.headers["location"], "/app/#tg_error=denied")
+
+            config.config.KB_APP_OIDC_APP_SCHEME = "knowledgebase://evil"
+            self.assertFalse(self.client.get("/api/auth/signup-status").json()["telegram_app_login"])
+        finally:
+            config.config.KB_APP_OIDC_APP_SCHEME = ""
+
 
 @unittest.skipUnless(TestClient is not None, "fastapi required")
 class TestMiniAppVault(unittest.TestCase):
