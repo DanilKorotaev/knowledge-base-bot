@@ -115,6 +115,32 @@ class Config:
     TRANSCRIPTION_POLISH_MODEL: str = os.getenv("TRANSCRIPTION_POLISH_MODEL", "auto")
     TRANSCRIPTION_POLISH_PROMPT_PATH: Optional[str] = os.getenv("TRANSCRIPTION_POLISH_PROMPT_PATH")  # Путь к файлу промпта (по умолчанию agent/transcription_polish_prompt.md)
 
+    # STT providers: Whisper API + optional local GigaAM on Apple Silicon host
+    # STT_DEFAULT_PROVIDER: auto | whisper | gigaam (server default when user pref unset)
+    STT_DEFAULT_PROVIDER: str = os.getenv("STT_DEFAULT_PROVIDER", "auto").strip().lower()
+    STT_GIGAAM_ENABLED: bool = os.getenv("STT_GIGAAM_ENABLED", "false").lower() in (
+        "true",
+        "1",
+        "yes",
+        "on",
+    )
+    # auto | mlx | transformers
+    STT_GIGAAM_BACKEND: str = os.getenv("STT_GIGAAM_BACKEND", "auto").strip().lower()
+    STT_GIGAAM_MODEL_DIR: Optional[str] = os.getenv("STT_GIGAAM_MODEL_DIR") or None
+    STT_GIGAAM_HF_MODEL_ID: str = os.getenv("STT_GIGAAM_HF_MODEL_ID", "ai-sage/GigaAM-v3")
+    STT_GIGAAM_HF_REVISION: str = os.getenv("STT_GIGAAM_HF_REVISION", "e2e_rnnt")
+    STT_GIGAAM_MLX_MODEL_TYPE: str = os.getenv("STT_GIGAAM_MLX_MODEL_TYPE", "rnnt")
+    STT_GIGAAM_FALLBACK_TO_WHISPER: bool = os.getenv(
+        "STT_GIGAAM_FALLBACK_TO_WHISPER", "true"
+    ).lower() in ("true", "1", "yes", "on")
+    # e2e_rnnt already returns punctuated text — skip LLM polish by default
+    STT_GIGAAM_SKIP_POLISH: bool = os.getenv("STT_GIGAAM_SKIP_POLISH", "true").lower() in (
+        "true",
+        "1",
+        "yes",
+        "on",
+    )
+
     # Auto session display title after first Q&A (KB App / bot)
     SESSION_TITLE_ENABLED: bool = os.getenv("SESSION_TITLE_ENABLED", "true").lower() in ("true", "1", "yes")
     SESSION_TITLE_MODEL: str = os.getenv("SESSION_TITLE_MODEL") or os.getenv("TRANSCRIPTION_POLISH_MODEL", "auto")

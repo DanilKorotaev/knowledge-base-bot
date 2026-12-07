@@ -1,0 +1,19 @@
+# Optional local STT (GigaAM) for Apple Silicon hosts (Mac mini).
+# Install into the same venv as the bot / kb-app-api, then set:
+#   STT_GIGAAM_ENABLED=true
+#   STT_DEFAULT_PROVIDER=auto
+#
+# Prefer MLX on M-series (fast). Transformers path is the official HF model.
+
+# --- Apple Silicon MLX path (recommended on Mac mini) ---
+# Community package; pin loosely — verify before prod bump.
+gigaam-mlx>=0.1.0
+
+# --- Official transformers / PyTorch path (fallback) ---
+# Heavier; use if MLX package unavailable.
+# torch>=2.2.0
+# torchaudio>=2.2.0
+# transformers>=4.45.0
+# sentencepiece>=0.2.0
+# hydra-core>=1.3.0
+# omegaconf>=2.3.0

@@ -52,7 +52,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             column_check = await conn.fetch("""
                 SELECT column_name 
                 FROM information_schema.columns 
-                WHERE table_name='users' AND column_name IN ('is_allowed', 'is_admin', 'health_data_relative')
+                WHERE table_name='users' AND column_name IN (
+                    'is_allowed', 'is_admin', 'health_data_relative', 'stt_provider'
+                )
             """)
             existing_columns = {row['column_name'] for row in column_check}
             
@@ -69,6 +71,11 @@ class PostgreSQLDatabase(DatabaseInterface):
             if 'health_data_relative' not in existing_columns:
                 await conn.execute("""
                     ALTER TABLE users ADD COLUMN health_data_relative VARCHAR(255) DEFAULT 'HealthData'
+                """)
+
+            if 'stt_provider' not in existing_columns:
+                await conn.execute("""
+                    ALTER TABLE users ADD COLUMN stt_provider VARCHAR(32) DEFAULT 'auto'
                 """)
             
             await conn.execute("""
@@ -1319,6 +1326,25 @@ class PostgreSQLDatabase(DatabaseInterface):
                 user_id,
             )
         return health_data_relative
+
+    async def get_user_stt_provider(self, user_id: int) -> str:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT stt_provider FROM users WHERE id = $1",
+                user_id,
+            )
+            if not row or not row["stt_provider"]:
+                return "auto"
+            return str(row["stt_provider"])
+
+    async def set_user_stt_provider(self, user_id: int, stt_provider: str) -> str:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE users SET stt_provider = $1 WHERE id = $2",
+                stt_provider,
+                user_id,
+            )
+        return stt_provider
 
     async def create_session_share(
         self,

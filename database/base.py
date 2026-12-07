@@ -251,3 +251,13 @@ class DatabaseInterface(ABC):
         """Update relative vault folder for HealthKit JSON exports."""
         pass
 
+    @abstractmethod
+    async def get_user_stt_provider(self, user_id: int) -> str:
+        """Preferred STT provider: auto | whisper | gigaam."""
+        pass
+
+    @abstractmethod
+    async def set_user_stt_provider(self, user_id: int, stt_provider: str) -> str:
+        """Update preferred STT provider."""
+        pass
+

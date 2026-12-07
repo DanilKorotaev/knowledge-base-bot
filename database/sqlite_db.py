@@ -52,6 +52,11 @@ class SQLiteDatabase(DatabaseInterface):
                 await db.execute(
                     "ALTER TABLE users ADD COLUMN health_data_relative TEXT DEFAULT 'HealthData'"
                 )
+
+            if 'stt_provider' not in columns:
+                await db.execute(
+                    "ALTER TABLE users ADD COLUMN stt_provider TEXT DEFAULT 'auto'"
+                )
             
             await db.commit()
             
@@ -1589,6 +1594,26 @@ class SQLiteDatabase(DatabaseInterface):
             )
             await db.commit()
         return health_data_relative
+
+    async def get_user_stt_provider(self, user_id: int) -> str:
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "SELECT stt_provider FROM users WHERE id = ?",
+                (user_id,),
+            )
+            row = await cursor.fetchone()
+        if not row or not row[0]:
+            return "auto"
+        return str(row[0])
+
+    async def set_user_stt_provider(self, user_id: int, stt_provider: str) -> str:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                "UPDATE users SET stt_provider = ? WHERE id = ?",
+                (stt_provider, user_id),
+            )
+            await db.commit()
+        return stt_provider
 
     async def create_session_share(
         self,
