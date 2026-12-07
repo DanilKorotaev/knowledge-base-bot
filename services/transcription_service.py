@@ -3,9 +3,12 @@
 """
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
+
 from config import config
+
 from .openai_service import OpenAIService
+from .stt_resolve import resolve_stt_provider
 
 logger = logging.getLogger(__name__)
 
@@ -70,9 +73,18 @@ def _load_polish_prompt() -> str:
 class TranscriptionService:
     """Сервис для транскрибации голосовых сообщений"""
     
-    def __init__(self, openai_service: OpenAIService, cursor_cli_service=None):
+    def __init__(
+        self,
+        openai_service: Optional[OpenAIService] = None,
+        cursor_cli_service=None,
+    ):
         self.openai_service = openai_service
         self.cursor_cli_service = cursor_cli_service
+
+    def _ensure_openai(self) -> OpenAIService:
+        if self.openai_service is None:
+            self.openai_service = OpenAIService()
+        return self.openai_service
     
     async def polish_transcription(
         self,
@@ -199,16 +211,55 @@ class TranscriptionService:
     async def transcribe(
         self,
         audio_file_path: str,
-        language: Optional[str] = None
-    ) -> dict:
+        language: Optional[str] = None,
+        *,
+        preferred_provider: Optional[str] = None,
+    ) -> dict[str, Any]:
         """
-        Транскрибировать аудио файл
-        
-        Args:
-            audio_file_path: Путь к аудио файлу
-            language: Язык аудио (опционально)
-        
+        Транскрибировать аудио файл (Whisper API и/или локальный GigaAM).
+
         Returns:
-            dict: Результат транскрибации
+            dict with at least: text, language, provider
+            optional: backend, duration_ms, fallback_reason, requested_provider
         """
-        return await self.openai_service.transcribe_audio(audio_file_path, language)
+        requested = preferred_provider or getattr(config, "STT_DEFAULT_PROVIDER", "auto")
+        chosen = resolve_stt_provider(requested, language=language)
+        fallback_reason: Optional[str] = None
+
+        if chosen == "gigaam":
+            try:
+                from .gigaam_service import transcribe_with_gigaam
+
+                result = await transcribe_with_gigaam(audio_file_path)
+                result["requested_provider"] = requested
+                return result
+            except Exception as exc:
+                allow_fallback = bool(
+                    getattr(config, "STT_GIGAAM_FALLBACK_TO_WHISPER", True)
+                )
+                if not allow_fallback or requested == "whisper":
+                    raise
+                logger.warning(
+                    "GigaAM failed, falling back to Whisper: %s",
+                    exc,
+                    exc_info=True,
+                )
+                fallback_reason = str(exc)
+                chosen = "whisper"
+
+        openai = self._ensure_openai()
+        result = await openai.transcribe_audio(audio_file_path, language)
+        result["provider"] = "whisper"
+        result["requested_provider"] = requested
+        if fallback_reason:
+            result["fallback_reason"] = fallback_reason
+        return result
+
+    @staticmethod
+    def should_polish(result: dict[str, Any]) -> bool:
+        """Skip LLM polish for GigaAM e2e by default (already punctuated)."""
+        if not config.TRANSCRIPTION_POLISH_ENABLED:
+            return False
+        if result.get("provider") != "gigaam":
+            return True
+        return not bool(getattr(config, "STT_GIGAAM_SKIP_POLISH", True))

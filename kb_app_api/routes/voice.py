@@ -3,13 +3,12 @@ from __future__ import annotations
 import logging
 import tempfile
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 
 from kb_app_api.client_metadata import build_agent_context, structured_ui_allowed_from_headers
 from kb_app_api.deps import get_api_user
-from kb_app_api.user_ids import telegram_id_for_jobs
 from kb_app_api.errors import APIError
 from kb_app_api.message_enrichment import enrich_session_messages
 from kb_app_api.session_access import parse_session_id, require_session_for_user
@@ -17,19 +16,38 @@ from kb_app_api.transcription_cache import (
     transcription_cache,
     validate_client_transcription_id,
 )
+from kb_app_api.user_ids import telegram_id_for_jobs
 from kb_app_api.vault_paths import resolve_agent_kb_root
 from kb_app_api.voice_errors import transcription_user_message
-from services.openai_service import OpenAIService
 from services.query_processing_service import QueryProcessingService
 from services.transcription_service import TranscriptionService
+from utils.db_helpers import get_db
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/query", tags=["voice"])
 
 
-async def _transcribe_audio_bytes(data: bytes, filename: str | None) -> str:
-    """Whisper + polish; raises APIError on empty or failure."""
+def _stt_meta(result: dict[str, Any]) -> dict[str, Any]:
+    meta = {
+        "provider": result.get("provider") or "whisper",
+    }
+    for key in ("backend", "duration_ms", "fallback_reason", "requested_provider", "language"):
+        if result.get(key) is not None:
+            meta[key] = result[key]
+    return meta
+
+
+async def _transcribe_audio_bytes(
+    data: bytes,
+    filename: str | None,
+    *,
+    preferred_provider: Optional[str] = None,
+) -> dict[str, Any]:
+    """STT (+ optional polish); raises APIError on empty or failure.
+
+    Returns ``{"transcription": str, "stt": {...}}``.
+    """
     if len(data) == 0:
         raise APIError(
             "validation_error",
@@ -44,9 +62,11 @@ async def _transcribe_audio_bytes(data: bytes, filename: str | None) -> str:
         with tempfile.NamedTemporaryFile(suffix=suf, delete=False) as tmp:
             tmp.write(data)
             tmp_path = tmp.name
-        openai = OpenAIService()
-        ts = TranscriptionService(openai)
-        result = await ts.transcribe(tmp_path)
+        ts = TranscriptionService()
+        result = await ts.transcribe(
+            tmp_path,
+            preferred_provider=preferred_provider,
+        )
         raw = (result.get("text") or "").strip()
         language = result.get("language")
         if not raw:
@@ -55,11 +75,18 @@ async def _transcribe_audio_bytes(data: bytes, filename: str | None) -> str:
                 "Speech was not recognized in the recording.",
                 status_code=422,
             )
-        return await TranscriptionService.polish_transcription_simple(raw, language)
+        if TranscriptionService.should_polish(result):
+            text = await TranscriptionService.polish_transcription_simple(raw, language)
+        else:
+            text = raw
+        return {
+            "transcription": text,
+            "stt": _stt_meta(result),
+        }
     except APIError:
         raise
     except Exception as e:
-        logger.exception("Whisper / полировка (KB App API): %s", e)
+        logger.exception("STT / полировка (KB App API): %s", e)
         raise APIError(
             "transcription_failed",
             transcription_user_message(e),
@@ -77,10 +104,10 @@ async def transcribe_voice(
     audio: UploadFile = File(...),
     client_transcription_id: str = Form(default=""),
 ) -> dict[str, Any]:
-    """Whisper + polish only (no session write / Cursor).
+    """STT + optional polish (no session write / Cursor).
 
     Optional ``client_transcription_id`` makes the call idempotent per user:
-    retries reuse a ready result or join an in-flight Whisper run.
+    retries reuse a ready result or join an in-flight STT run.
     """
     try:
         client_id = validate_client_transcription_id(client_transcription_id)
@@ -93,19 +120,29 @@ async def transcribe_voice(
 
     data = await audio.read()
     filename = audio.filename
+    db = await get_db()
+    preferred = await db.get_user_stt_provider(int(user["id"]))
 
-    async def _run() -> str:
-        return await _transcribe_audio_bytes(data, filename)
+    async def _run() -> dict[str, Any]:
+        return await _transcribe_audio_bytes(
+            data,
+            filename,
+            preferred_provider=preferred,
+        )
 
     if client_id:
-        transcription_out = await transcription_cache.get_or_run(
+        payload = await transcription_cache.get_or_run(
             int(user["id"]),
             client_id,
             _run,
         )
     else:
-        transcription_out = await _run()
-    return {"transcription": transcription_out}
+        payload = await _run()
+
+    # Back-compat: older cache entries may be plain strings.
+    if isinstance(payload, str):
+        return {"transcription": payload, "stt": {"provider": "unknown"}}
+    return payload
 
 
 @router.post("/voice")
@@ -118,7 +155,7 @@ async def voice_query(
     transcription_hint: str | None = Form(default=None),
 ) -> dict[str, Any]:
     """
-    Multipart: поле `audio` (как в Telegram — Whisper), либо текст из `transcription_hint`.
+    Multipart: поле `audio` (STT), либо текст из `transcription_hint`.
     Дальше — тот же пайплайн, что у `POST .../messages` (Cursor / режим без KB).
     """
     if not session_id.strip():
@@ -133,6 +170,7 @@ async def voice_query(
 
     text_for_pipeline: str
     transcription_out: str
+    stt_meta: dict[str, Any] | None = None
 
     if audio is not None:
         data = await audio.read()
@@ -142,8 +180,16 @@ async def voice_query(
     if len(data) > 0:
         if audio is None:
             raise APIError("validation_error", "Нужен файл audio", detail="audio")
-        text_for_pipeline = await _transcribe_audio_bytes(data, audio.filename)
+        db = await get_db()
+        preferred = await db.get_user_stt_provider(int(user["id"]))
+        payload = await _transcribe_audio_bytes(
+            data,
+            audio.filename,
+            preferred_provider=preferred,
+        )
+        text_for_pipeline = payload["transcription"]
         transcription_out = text_for_pipeline
+        stt_meta = payload.get("stt")
     elif transcription_hint and transcription_hint.strip():
         text_for_pipeline = transcription_hint.strip()
         transcription_out = text_for_pipeline
@@ -175,12 +221,13 @@ async def voice_query(
     except RuntimeError as e:
         raise APIError("processing_error", str(e), status_code=500) from e
 
-    from utils.db_helpers import get_db
-
     db = await get_db()
     all_msgs = await db.get_session_messages(sid)
     enriched = await enrich_session_messages(sid, all_msgs)
-    return {
+    out: dict[str, Any] = {
         "messages": enriched,
         "transcription": transcription_out,
     }
+    if stt_meta is not None:
+        out["stt"] = stt_meta
+    return out

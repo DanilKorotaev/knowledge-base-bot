@@ -38,6 +38,7 @@ from kb_app_api.routes import (
     attachments,
     auth,
     boards,
+    capabilities,
     devices,
     files,
     health,
@@ -110,6 +111,7 @@ app.include_router(health.router)
 app.include_router(share.router)
 app.include_router(auth.router, prefix="/api")
 app.include_router(admin_users.router, prefix="/api")
+app.include_router(capabilities.router, prefix="/api")
 app.include_router(sessions.router, prefix="/api")
 app.include_router(messages.router, prefix="/api")
 app.include_router(ui_events.router, prefix="/api")
