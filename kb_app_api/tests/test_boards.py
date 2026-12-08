@@ -204,29 +204,41 @@ class BoardsRouteTests(unittest.TestCase):
         response = self.client.get("/api/boards")
         self.assertIn(response.status_code, (401, 403))
 
-    def test_boards_agent_token_acts_as_user(self) -> None:
+    def test_boards_agent_token_bound_to_default_user(self) -> None:
         import config as config_mod
 
         agent = "test-boards-agent-token-32chars-min!!"
         config_mod.config.KB_BOARDS_AGENT_TOKEN = agent
-        config_mod.config.KB_BOARDS_AGENT_DEFAULT_USER = None
-        headers = {
-            "Authorization": f"Bearer {agent}",
-            "X-KB-Boards-For-User": "boardsuser",
-        }
+        config_mod.config.KB_BOARDS_AGENT_DEFAULT_USER = "boardsuser"
+        headers = {"Authorization": f"Bearer {agent}"}
         response = self.client.get("/api/boards", headers=headers)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertGreaterEqual(response.json()["total"], 1)
+
+        # Same login in header is ok; another login is forbidden.
+        ok_hdr = {
+            "Authorization": f"Bearer {agent}",
+            "X-KB-Boards-For-User": "boardsuser",
+        }
+        self.assertEqual(
+            self.client.get("/api/boards", headers=ok_hdr).status_code, 200
+        )
+        other = {
+            "Authorization": f"Bearer {agent}",
+            "X-KB-Boards-For-User": "someoneelse",
+        }
+        self.assertEqual(
+            self.client.get("/api/boards", headers=other).status_code, 403
+        )
 
         # Agent token must not open non-boards routes.
         me = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {agent}"})
         self.assertIn(me.status_code, (401, 403))
 
-        missing_user = self.client.get(
-            "/api/boards",
-            headers={"Authorization": f"Bearer {agent}"},
+        config_mod.config.KB_BOARDS_AGENT_DEFAULT_USER = None
+        self.assertEqual(
+            self.client.get("/api/boards", headers=headers).status_code, 401
         )
-        self.assertEqual(missing_user.status_code, 401)
 
     def test_archive_and_restore_board(self) -> None:
         body = {

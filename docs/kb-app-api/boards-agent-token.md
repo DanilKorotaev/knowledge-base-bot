@@ -5,30 +5,34 @@
 
 ## Problem
 
-After multi-user JWT, MCP cannot use the old shared `KB_APP_API_TOKEN` Bearer. Putting the **user password** in `.env` for boards is the wrong trust model.
+After multi-user JWT, MCP cannot use the old shared Bearer. Putting an **App user password** in `.env` is the wrong trust model. A machine token that can `act-as` **any** login would let one agent create boards for other people — also wrong.
 
 ## Model
 
-One **host machine** secret:
+| Who | How boards are authorized |
+|-----|---------------------------|
+| Host / IDE agent on mini (owner) | `KB_BOARDS_AGENT_TOKEN` + **fixed** `KB_BOARDS_AGENT_DEFAULT_USER` (e.g. `danilpdr`) |
+| Any App user (incl. other people) | **Their own** access JWT from login / in-app agent session |
 
-| Env | Role |
-|-----|------|
-| `KB_BOARDS_AGENT_TOKEN` | Bearer accepted **only** on `/api/boards*` |
-| `KB_BOARDS_AGENT_DEFAULT_USER` | App login to act as when header omitted |
-| Header `X-KB-Boards-For-User` | Override target login per request |
+Machine token rules:
 
-- Constant-time compare of the agent token.
-- Resolves the target App user + vault; boards stay **per-user** in DB.
-- Same Bearer on `/api/auth/me`, sessions, admin → **401** (not a full user session).
-- MCP `kb-boards` uses this token from host `.env` (never chat / `mcp.json`).
+- Accepted **only** on `/api/boards*` (this dependency).
+- Always resolves to `KB_BOARDS_AGENT_DEFAULT_USER` only.
+- Header `X-KB-Boards-For-User` may repeat that login; **another login → 403**.
+- Same Bearer on `/api/auth/me`, sessions, admin → **401**.
+
+So: other users cannot use the host token to write into your boards, and the host token cannot write into theirs. User B’s agent must run under **B’s JWT**.
 
 ## Ops
 
 ```bash
-# once on mini / MacBook host .env
 KB_BOARDS_AGENT_TOKEN=<urlsafe 32+>
 KB_BOARDS_AGENT_DEFAULT_USER=danilpdr
 # restart kb-app-api-host
 ```
 
-Rotate by regenerating the env value; no user password change.
+Rotate the env value; no user password change.
+
+## Later (optional)
+
+Per-user boards agent tokens (like ingress) if headless multi-tenant agents need boards without a user JWT in MCP env. Until then: one bound host token + per-user JWTs.

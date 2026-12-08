@@ -140,10 +140,15 @@ async def get_boards_api_user(
     request: Request,
     creds: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> dict[str, Any]:
-    """User JWT **or** host boards-agent token acting as ``X-KB-Boards-For-User``.
+    """User JWT **or** host boards-agent token bound to one default App user.
 
-    Agent token is accepted only on ``/api/boards*`` (this dependency). It cannot
-    open chat/auth/admin routes. Target user is required (header or default env).
+    Machine token (``KB_BOARDS_AGENT_TOKEN``):
+    - accepted only on ``/api/boards*`` (this dependency);
+    - always acts as ``KB_BOARDS_AGENT_DEFAULT_USER`` only;
+    - ``X-KB-Boards-For-User`` may repeat that login, never another user (403).
+
+    Other users manage their own boards with **their** access JWT (app / in-app
+    agent session) — not via the host machine token.
     """
     if creds is None or creds.scheme.lower() != "bearer":
         raise APIError(
@@ -153,17 +158,21 @@ async def get_boards_api_user(
         )
     raw = creds.credentials
     if _boards_agent_token_matches(raw):
-        for_user = (request.headers.get(BOARDS_FOR_USER_HEADER) or "").strip()
-        if not for_user:
-            for_user = (config.KB_BOARDS_AGENT_DEFAULT_USER or "").strip()
-        if not for_user:
+        bound = (config.KB_BOARDS_AGENT_DEFAULT_USER or "").strip()
+        if not bound:
             raise APIError(
                 "unauthorized",
-                f"Boards agent token requires {BOARDS_FOR_USER_HEADER} "
-                "(or KB_BOARDS_AGENT_DEFAULT_USER)",
+                "KB_BOARDS_AGENT_DEFAULT_USER must be set for boards agent token",
                 status_code=401,
             )
-        return await _user_from_login(for_user)
+        requested = (request.headers.get(BOARDS_FOR_USER_HEADER) or "").strip()
+        if requested and requested.lower() != bound.lower():
+            raise APIError(
+                "forbidden",
+                "Boards agent token is bound to one user; cannot act as another",
+                status_code=403,
+            )
+        return await _user_from_login(bound)
     return await _user_from_access_token(raw)
 
 
