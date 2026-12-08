@@ -204,6 +204,30 @@ class BoardsRouteTests(unittest.TestCase):
         response = self.client.get("/api/boards")
         self.assertIn(response.status_code, (401, 403))
 
+    def test_boards_agent_token_acts_as_user(self) -> None:
+        import config as config_mod
+
+        agent = "test-boards-agent-token-32chars-min!!"
+        config_mod.config.KB_BOARDS_AGENT_TOKEN = agent
+        config_mod.config.KB_BOARDS_AGENT_DEFAULT_USER = None
+        headers = {
+            "Authorization": f"Bearer {agent}",
+            "X-KB-Boards-For-User": "boardsuser",
+        }
+        response = self.client.get("/api/boards", headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertGreaterEqual(response.json()["total"], 1)
+
+        # Agent token must not open non-boards routes.
+        me = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {agent}"})
+        self.assertIn(me.status_code, (401, 403))
+
+        missing_user = self.client.get(
+            "/api/boards",
+            headers={"Authorization": f"Bearer {agent}"},
+        )
+        self.assertEqual(missing_user.status_code, 401)
+
     def test_archive_and_restore_board(self) -> None:
         body = {
             "title": "Archive me",

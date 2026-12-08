@@ -247,6 +247,15 @@ class Config:
     BOARDS_VAULT_SCRIPT_TIMEOUT_SEC: float = float(
         os.getenv("BOARDS_VAULT_SCRIPT_TIMEOUT_SEC", "30")
     )
+    # Host/MCP machine token: Bearer may manage /api/boards* only, as X-KB-Boards-For-User.
+    # Not a user password; rotate independently. Empty = disabled.
+    KB_BOARDS_AGENT_TOKEN: Optional[str] = (
+        os.getenv("KB_BOARDS_AGENT_TOKEN") or ""
+    ).strip() or None
+    # Default login when agent token is used and header omitted (single-tenant mini).
+    KB_BOARDS_AGENT_DEFAULT_USER: Optional[str] = (
+        os.getenv("KB_BOARDS_AGENT_DEFAULT_USER") or ""
+    ).strip() or None
 
     # Host allowlist for GET /api/remote-ui?url=… (full URL lives in Actions JSON).
     # Env REMOTE_UI_HOST_ALLOWLIST=127.0.0.1,localhost,lyrics.example.com

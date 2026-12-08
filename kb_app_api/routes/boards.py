@@ -19,7 +19,7 @@ from kb_app_api.boards_catalog import (
     uninstall_preset,
     upsert_board,
 )
-from kb_app_api.deps import get_api_user
+from kb_app_api.deps import get_boards_api_user
 from kb_app_api.errors import APIError
 from kb_app_api.vault_paths import resolve_kb_root
 
@@ -46,7 +46,7 @@ class BoardReorderBody(BaseModel):
 
 @router.get("")
 async def get_boards(
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
 ) -> dict[str, Any]:
     boards = await list_boards(
         user_id=int(user["id"]),
@@ -57,7 +57,7 @@ async def get_boards(
 
 @router.get("/presets")
 async def get_board_presets(
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
 ) -> dict[str, Any]:
     """Installable Overview/Actions presets (empty by default until installed)."""
     presets = await list_presets_for_user(user_id=int(user["id"]))
@@ -67,7 +67,7 @@ async def get_board_presets(
 @router.post("/presets/{preset_id}/install")
 async def post_install_preset(
     preset_id: str,
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
 ) -> dict[str, Any]:
     try:
         detail = await install_preset(user_id=int(user["id"]), preset_id=preset_id)
@@ -79,7 +79,7 @@ async def post_install_preset(
 @router.delete("/presets/{preset_id}")
 async def delete_uninstall_preset(
     preset_id: str,
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
 ) -> dict[str, Any]:
     try:
         removed = await uninstall_preset(user_id=int(user["id"]), preset_id=preset_id)
@@ -93,7 +93,7 @@ async def delete_uninstall_preset(
 @router.put("/order")
 async def put_boards_order(
     body: BoardReorderBody,
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
 ) -> dict[str, Any]:
     """Persist Overview tab order (drag-and-drop). ``ordered_ids`` = enabled boards."""
     try:
@@ -105,7 +105,7 @@ async def put_boards_order(
 
 @router.get("/archived")
 async def get_archived_boards(
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
 ) -> dict[str, Any]:
     """Boards hidden from Overview (``enabled=false``)."""
     boards = await list_archived_boards(user_id=int(user["id"]))
@@ -115,7 +115,7 @@ async def get_archived_boards(
 @router.post("/{board_id}/archive")
 async def post_archive_board(
     board_id: str,
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
 ) -> dict[str, Any]:
     """Hide board from Overview without deleting its definition."""
     try:
@@ -130,7 +130,7 @@ async def post_archive_board(
 @router.post("/{board_id}/restore")
 async def post_restore_board(
     board_id: str,
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
 ) -> dict[str, Any]:
     """Return an archived board to Overview (appended at end)."""
     try:
@@ -145,7 +145,7 @@ async def post_restore_board(
 @router.get("/{board_id}")
 async def get_board(
     board_id: str,
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
     period: Annotated[str | None, Query(description="YYYY-MM or all")] = None,
     date_from: Annotated[
         str | None, Query(alias="from", description="Inclusive ISO date YYYY-MM-DD")
@@ -171,7 +171,7 @@ async def get_board(
 async def put_board(
     board_id: str,
     body: BoardUpsertBody,
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
 ) -> dict[str, Any]:
     """Create or replace a board definition (used by MCP / agents)."""
     payload = body.model_dump()
@@ -185,7 +185,7 @@ async def put_board(
 @router.delete("/{board_id}")
 async def remove_board(
     board_id: str,
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
 ) -> dict[str, Any]:
     deleted = await delete_board(board_id, user_id=int(user["id"]))
     if not deleted:
@@ -196,7 +196,7 @@ async def remove_board(
 @router.post("/{board_id}/refresh")
 async def refresh_board(
     board_id: str,
-    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_boards_api_user)],
     period: Annotated[str | None, Query(description="YYYY-MM or all")] = None,
     date_from: Annotated[
         str | None, Query(alias="from", description="Inclusive ISO date YYYY-MM-DD")

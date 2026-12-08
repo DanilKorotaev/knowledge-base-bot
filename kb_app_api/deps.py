@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from typing import Annotated, Any, Optional
 
 import jwt
@@ -15,6 +16,9 @@ from kb_app_api.vault_paths import absolute_vault_root, ensure_vault_dir
 logger = logging.getLogger(__name__)
 
 security = HTTPBearer(auto_error=False)
+
+# Boards MCP / host agent: Bearer == KB_BOARDS_AGENT_TOKEN + target login.
+BOARDS_FOR_USER_HEADER = "X-KB-Boards-For-User"
 
 
 async def get_api_user_optional(
@@ -91,6 +95,76 @@ async def require_admin(
     if role != "admin" and not user.get("is_admin"):
         raise APIError("forbidden", "Нужны права администратора", status_code=403)
     return user
+
+
+def _boards_agent_token_matches(provided: str) -> bool:
+    expected = (config.KB_BOARDS_AGENT_TOKEN or "").strip()
+    if not expected or not provided:
+        return False
+    if len(provided) != len(expected):
+        return False
+    return secrets.compare_digest(provided, expected)
+
+
+async def _user_from_login(login: str) -> dict[str, Any]:
+    from utils.db_helpers import get_db
+
+    db = await get_db()
+    user = await db.get_user_by_login(login.strip())
+    if not user or not user.get("login"):
+        raise APIError(
+            "unauthorized",
+            f"Boards agent: user {login!r} not found",
+            status_code=401,
+        )
+    if config.ACCESS_MODE == "restricted" and not user.get("is_allowed"):
+        if not config.KB_APP_API_BYPASS_ACCESS_CHECK:
+            raise APIError(
+                "forbidden",
+                "Пользователь не разрешён (is_allowed=false)",
+                status_code=403,
+            )
+    try:
+        vault = ensure_vault_dir(user)
+        user = dict(user)
+        user["vault_root"] = str(vault)
+        user["vault_root_absolute"] = str(absolute_vault_root(user))
+        user["auth_via"] = "boards_agent"
+    except ValueError as exc:
+        logger.error("vault resolve failed login=%s: %s", login, exc)
+        raise APIError("internal_error", "Некорректный vault_root", status_code=500) from exc
+    return user
+
+
+async def get_boards_api_user(
+    request: Request,
+    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> dict[str, Any]:
+    """User JWT **or** host boards-agent token acting as ``X-KB-Boards-For-User``.
+
+    Agent token is accepted only on ``/api/boards*`` (this dependency). It cannot
+    open chat/auth/admin routes. Target user is required (header or default env).
+    """
+    if creds is None or creds.scheme.lower() != "bearer":
+        raise APIError(
+            "unauthorized",
+            "Нужен заголовок Authorization: Bearer <access_token|boards_agent>",
+            status_code=401,
+        )
+    raw = creds.credentials
+    if _boards_agent_token_matches(raw):
+        for_user = (request.headers.get(BOARDS_FOR_USER_HEADER) or "").strip()
+        if not for_user:
+            for_user = (config.KB_BOARDS_AGENT_DEFAULT_USER or "").strip()
+        if not for_user:
+            raise APIError(
+                "unauthorized",
+                f"Boards agent token requires {BOARDS_FOR_USER_HEADER} "
+                "(or KB_BOARDS_AGENT_DEFAULT_USER)",
+                status_code=401,
+            )
+        return await _user_from_login(for_user)
+    return await _user_from_access_token(raw)
 
 
 # Back-compat name used nowhere critical; keep importable
