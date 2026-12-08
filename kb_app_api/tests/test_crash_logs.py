@@ -37,6 +37,18 @@ def setUpModule() -> None:
     os.environ["ACCESS_MODE"] = "open"
     os.environ["LOCAL_KB_PATH"] = _kb_dir
     os.environ["KB_CRASH_LOG_DIR"] = _log_dir
+    from config import config
+
+    config.DB_TYPE = "sqlite"
+    config.DB_FILE = _db_file
+    config.KB_APP_JWT_SECRET = "crash-log-test-jwt"
+    config.KB_APP_OPEN_SIGNUP = True
+    config.KB_APP_NC_PROVISION_ENABLED = False
+    config.ACCESS_MODE = "open"
+    config.LOCAL_KB_PATH = Path(_kb_dir)
+    import utils.db_helpers as db_helpers
+
+    db_helpers._db_instance = None
 
 
 @unittest.skipUnless(TestClient is not None, "fastapi required")
@@ -96,6 +108,28 @@ class TestCrashLogs(unittest.TestCase):
         downloaded = self.client.get(f"/api/admin/crash-logs/{session}", headers=self.admin)
         self.assertEqual(downloaded.status_code, 200, downloaded.text)
         self.assertIn(b"packed", downloaded.content)
+
+    def test_admin_stt_default_provider(self) -> None:
+        got = self.client.get("/api/admin/settings", headers=self.admin)
+        self.assertEqual(got.status_code, 200, got.text)
+        body = got.json()
+        self.assertIn("stt_default_provider", body)
+        self.assertIn("stt", body)
+
+        patched = self.client.patch(
+            "/api/admin/settings",
+            headers=self.admin,
+            json={"stt_default_provider": "whisper"},
+        )
+        self.assertEqual(patched.status_code, 200, patched.text)
+        self.assertEqual(patched.json()["stt_default_provider"], "whisper")
+
+        bad = self.client.patch(
+            "/api/admin/settings",
+            headers=self.admin,
+            json={"stt_default_provider": "nosuch"},
+        )
+        self.assertIn(bad.status_code, (400, 422))
 
     def test_switch_rejects_upload(self) -> None:
         off = self.client.patch(

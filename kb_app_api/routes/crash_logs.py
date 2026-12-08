@@ -27,24 +27,62 @@ router = APIRouter(tags=["crash-logs"])
 
 class AdminSettingsBody(BaseModel):
     accept_crash_logs: bool | None = None
+    stt_default_provider: str | None = None
 
 
 @router.get("/admin/settings")
 async def get_admin_settings(
     _: Annotated[dict[str, Any], Depends(require_admin)],
-) -> dict[str, bool]:
-    return {"accept_crash_logs": await accept_crash_logs()}
+) -> dict[str, Any]:
+    from config import config
+    from kb_app_api.settings_store import get_stt_default_provider
+    from services.stt_resolve import stt_capabilities
+
+    stt_default = await get_stt_default_provider(
+        env_fallback=getattr(config, "STT_DEFAULT_PROVIDER", "auto"),
+    )
+    caps = stt_capabilities(default=stt_default)
+    return {
+        "accept_crash_logs": await accept_crash_logs(),
+        "stt_default_provider": stt_default,
+        "stt": caps,
+    }
 
 
 @router.patch("/admin/settings")
 async def patch_admin_settings(
     body: AdminSettingsBody,
     _: Annotated[dict[str, Any], Depends(require_admin)],
-) -> dict[str, bool]:
-    if body.accept_crash_logs is None:
-        raise APIError("validation_error", "Нужно передать accept_crash_logs")
-    await set_accept_crash_logs(body.accept_crash_logs)
-    return {"accept_crash_logs": body.accept_crash_logs}
+) -> dict[str, Any]:
+    from config import config
+    from kb_app_api.settings_store import get_stt_default_provider, set_stt_default_provider
+    from services.stt_resolve import stt_capabilities
+
+    if body.accept_crash_logs is None and body.stt_default_provider is None:
+        raise APIError(
+            "validation_error",
+            "Нужно передать accept_crash_logs и/или stt_default_provider",
+        )
+    if body.accept_crash_logs is not None:
+        await set_accept_crash_logs(body.accept_crash_logs)
+    if body.stt_default_provider is not None:
+        try:
+            await set_stt_default_provider(body.stt_default_provider)
+        except ValueError as exc:
+            raise APIError(
+                "validation_error",
+                "Некорректный stt_default_provider",
+                detail=str(exc),
+            ) from exc
+
+    stt_default = await get_stt_default_provider(
+        env_fallback=getattr(config, "STT_DEFAULT_PROVIDER", "auto"),
+    )
+    return {
+        "accept_crash_logs": await accept_crash_logs(),
+        "stt_default_provider": stt_default,
+        "stt": stt_capabilities(default=stt_default),
+    }
 
 
 @router.post("/crash-logs")

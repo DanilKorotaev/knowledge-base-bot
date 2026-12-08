@@ -62,6 +62,19 @@
       </div>
 
       <div class="card">
+        <h2>Транскрибация (STT)</h2>
+        <label>
+          Провайдер по умолчанию
+          <select id="stt-default-provider">
+            <option value="auto">auto (RU → GigaAM, иначе Whisper)</option>
+            <option value="gigaam">gigaam (локально на mini)</option>
+            <option value="whisper">whisper (OpenAI API)</option>
+          </select>
+        </label>
+        <p id="stt-status" class="muted"></p>
+      </div>
+
+      <div class="card">
         <div class="row">
           <h2>Список</h2>
           <button id="btn-refresh" type="button" class="ghost">Обновить</button>

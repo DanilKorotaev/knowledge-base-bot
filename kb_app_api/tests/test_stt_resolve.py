@@ -59,6 +59,18 @@ class TestSttResolve(unittest.TestCase):
         ):
             self.assertEqual(resolve_stt_provider("gigaam"), "whisper")
 
+    def test_coalesce_user_overrides_server(self) -> None:
+        from services.stt_resolve import coalesce_stt_preference
+
+        self.assertEqual(
+            coalesce_stt_preference("whisper", server_default="gigaam"),
+            "whisper",
+        )
+        self.assertEqual(
+            coalesce_stt_preference("auto", server_default="gigaam"),
+            "gigaam",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

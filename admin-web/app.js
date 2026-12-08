@@ -247,18 +247,41 @@
     if (res.ok) await loadUsers();
   });
 
-  async function loadCrashLogSetting() {
+  async function loadAdminSettings() {
     const box = document.getElementById("accept-crash-logs");
-    const status = document.getElementById("crash-logs-status");
-    if (!box) return;
+    const crashStatus = document.getElementById("crash-logs-status");
+    const sttSelect = document.getElementById("stt-default-provider");
+    const sttStatus = document.getElementById("stt-status");
     const res = await api("/api/admin/settings");
     if (!res.ok) {
-      status.textContent = `Не удалось прочитать настройку (${res.status})`;
+      if (crashStatus) crashStatus.textContent = `Не удалось прочитать настройку (${res.status})`;
+      if (sttStatus) sttStatus.textContent = `Не удалось прочитать STT (${res.status})`;
       return;
     }
     const data = await res.json();
-    box.checked = Boolean(data.accept_crash_logs);
-    status.textContent = "";
+    if (box) {
+      box.checked = Boolean(data.accept_crash_logs);
+      if (crashStatus) crashStatus.textContent = "";
+    }
+    if (sttSelect) {
+      const value = data.stt_default_provider || "auto";
+      sttSelect.value = value;
+      const providers = (data.stt && data.stt.providers) || [];
+      const giga = providers.find((p) => p.id === "gigaam");
+      const whisper = providers.find((p) => p.id === "whisper");
+      const bits = [];
+      if (giga) {
+        bits.push(
+          giga.available
+            ? `GigaAM: доступен${giga.backend ? ` (${giga.backend})` : ""}`
+            : `GigaAM: недоступен${giga.reason ? ` — ${giga.reason}` : ""}`
+        );
+      }
+      if (whisper) {
+        bits.push(whisper.available ? "Whisper: доступен" : "Whisper: нет ключа");
+      }
+      if (sttStatus) sttStatus.textContent = bits.join(" · ");
+    }
   }
 
   const acceptCrashLogs = document.getElementById("accept-crash-logs");
@@ -274,10 +297,32 @@
     });
   }
 
+  const sttDefault = document.getElementById("stt-default-provider");
+  if (sttDefault) {
+    sttDefault.addEventListener("change", async () => {
+      const status = document.getElementById("stt-status");
+      const prev = sttDefault.dataset.prev || "auto";
+      const res = await api("/api/admin/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ stt_default_provider: sttDefault.value }),
+      });
+      if (!res.ok) {
+        sttDefault.value = prev;
+        if (status) status.textContent = `Ошибка ${res.status}`;
+        return;
+      }
+      const data = await res.json();
+      sttDefault.dataset.prev = data.stt_default_provider || sttDefault.value;
+      await loadAdminSettings();
+    });
+  }
+
   (async () => {
     if (store.access && (await loadMe())) {
       await loadUsers();
-      await loadCrashLogSetting();
+      await loadAdminSettings();
+      const sttSelect = document.getElementById("stt-default-provider");
+      if (sttSelect) sttSelect.dataset.prev = sttSelect.value;
     } else showLogin();
   })();
 })();
