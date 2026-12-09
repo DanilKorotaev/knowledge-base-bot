@@ -11,7 +11,6 @@ _TRAILER_OPEN_RE = re.compile(
     r"\n*[ \t]*```kb-rich-v1[ \t]*\r?\n",
     re.IGNORECASE,
 )
-_TRAILER_CLOSE_RE = re.compile(r"\r?\n[ \t]*```[ \t]*\s*\Z")
 
 _ALLOWED_ROLES = frozenset({"image", "photo", "file", "document", "video"})
 
@@ -108,13 +107,13 @@ def parse_kb_rich_v1(reply: str) -> ParsedRichReply:
 
     open_match = opens[-1]
     after = text[open_match.end() :]
-    close = _TRAILER_CLOSE_RE.search(after)
+    # Prefer a proper closing fence; tolerate glued follow-up text (concatenated
+    # assistant turns) by stripping the fence and keeping the remainder.
+    close = re.search(r"\r?\n?[ \t]*```[ \t]*", after)
+    remainder = ""
     if close:
         body = after[: close.start()].strip()
         remainder = after[close.end() :]
-        if remainder.strip():
-            # Fence closed but more text follows — not a trailer.
-            return ParsedRichReply(content=text)
     else:
         # Truncated trailer: take remainder; drop a dangling closing fence if present.
         body = after.strip()
@@ -122,6 +121,8 @@ def parse_kb_rich_v1(reply: str) -> ParsedRichReply:
             body = body[: -3].rstrip()
 
     content = text[: open_match.start()].rstrip()
+    if remainder.strip():
+        content = (content + "\n\n" + remainder.strip()).strip()
     try:
         payload = json.loads(body) if body else None
     except json.JSONDecodeError as exc:
