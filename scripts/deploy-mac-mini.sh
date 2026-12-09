@@ -87,18 +87,25 @@ launchctl kickstart -k "gui/${UID_NUM}/com.coredan.kb-bot-host" 2>/dev/null \
   || true
 
 chmod +x scripts/safe-restart-kb-app-api-host.sh 2>/dev/null || true
-# Ensure query worker is loaded (do NOT kickstart -k — that would kill Cursor mid-job).
+# Ensure query worker is loaded (do NOT kickstart -k while Cursor is mid-job).
 launchctl bootstrap "gui/${UID_NUM}" "${HOME}/Library/LaunchAgents/com.coredan.kb-app-query-worker.plist" 2>/dev/null \
   || launchctl kickstart "gui/${UID_NUM}/com.coredan.kb-app-query-worker" 2>/dev/null \
   || true
 # CI: wait for idle agent (up to 10m) instead of blind kickstart -k.
+# Restart both API host and query worker so new Python modules (e.g. rich_replies) load.
 set +e
 KB_API_RESTART_WAIT=1 KB_API_RESTART_WAIT_SEC="${KB_API_RESTART_WAIT_SEC:-600}" \
   bash scripts/safe-restart-kb-app-api-host.sh
 restart_rc=$?
+_restart_query_worker() {
+  echo "Restarting kb-app-query-worker to load new code…"
+  launchctl kickstart -k "gui/${UID_NUM}/com.coredan.kb-app-query-worker" 2>/dev/null \
+    || launchctl bootstrap "gui/${UID_NUM}" "${HOME}/Library/LaunchAgents/com.coredan.kb-app-query-worker.plist" 2>/dev/null \
+    || true
+}
 set -e
 if [[ "${restart_rc}" -eq 0 ]]; then
-  :
+  _restart_query_worker
 elif [[ "${restart_rc}" -eq 2 ]]; then
   # Code is already on disk; killing cursor-agent would drop an in-flight KB App reply
   # (including ingress-enqueued agents). Defer restart until the CLI is idle.
@@ -116,7 +123,8 @@ elif [[ "${restart_rc}" -eq 2 ]]; then
       echo 'deferred restart: still busy after long wait' >&2
       exit 1
     fi
-    exec bash '${_restart_script}'
+    bash '${_restart_script}'
+    launchctl kickstart -k 'gui/${UID_NUM}/com.coredan.kb-app-query-worker' 2>/dev/null || true
   " >/tmp/kb-app-api-deferred-restart.log 2>&1 &
   echo "Deferred restart pid $! (log /tmp/kb-app-api-deferred-restart.log)"
   unset _restart_script

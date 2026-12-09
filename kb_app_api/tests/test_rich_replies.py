@@ -70,6 +70,22 @@ class TestParseKbRichV1(unittest.TestCase):
         parsed = parse_kb_rich_v1(reply)
         self.assertEqual(parsed.artifacts[0].role, "image")
 
+    def test_trailer_with_glued_followup_text(self) -> None:
+        reply = (
+            "Смотри превью.\n\n"
+            "```kb-rich-v1\n"
+            '{"artifacts":[{"path":".kb_app_api_uploads/9/agent/a.png","role":"image"}]}\n'
+            "```"
+            "Live-export не успел."
+        )
+        parsed = parse_kb_rich_v1(reply)
+        self.assertTrue(parsed.had_trailer)
+        self.assertIsNone(parsed.parse_error)
+        self.assertEqual(len(parsed.artifacts), 1)
+        self.assertIn("Смотри превью.", parsed.content)
+        self.assertIn("Live-export не успел.", parsed.content)
+        self.assertNotIn("kb-rich-v1", parsed.content)
+
 
 class TestResolveArtifactPath(unittest.TestCase):
     def test_allows_session_uploads(self) -> None:
