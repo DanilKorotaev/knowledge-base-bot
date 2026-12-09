@@ -51,6 +51,13 @@ class TestClientMetadata(unittest.TestCase):
         self.assertEqual(env["KB_CLIENT_TZ"], "Europe/Moscow")
         self.assertEqual(env["KB_CLIENT_LOCALE"], "ru_RU")
         self.assertNotIn("KB_APP_BUILD", env)
+        self.assertNotIn("KB_STRUCTURED_UI", env)
+
+    def test_kb_structured_ui_from_client_meta(self) -> None:
+        on = agent_env_from_client_meta({"x-kb-structured-ui": "true"})
+        self.assertEqual(on["KB_STRUCTURED_UI"], "1")
+        off = agent_env_from_client_meta({"x-kb-structured-ui": "0"})
+        self.assertEqual(off["KB_STRUCTURED_UI"], "0")
 
     def test_build_agent_context_merges(self) -> None:
         ctx = build_agent_context(
