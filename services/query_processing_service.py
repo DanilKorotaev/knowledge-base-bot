@@ -683,6 +683,8 @@ class QueryProcessingService:
                 session_id=session_id,
                 extra=agent_context,
             )
+            # Pipeline flag wins so the agent always sees Interactive UI on/off.
+            resolved_context["KB_STRUCTURED_UI"] = "1" if allow_structured_ui else "0"
 
             response, changes = await cursor_service.process_query(
                 query=query,
@@ -720,13 +722,18 @@ class QueryProcessingService:
 
             if save_user_message:
                 await db.add_message(session_id, str(MessageRole.USER), query)
+
+            raw_reply = strip_terminal_escape_sequences(response)
+            from kb_app_api.rich_replies import apply_rich_reply, parse_kb_rich_v1
+
+            parsed_rich = parse_kb_rich_v1(raw_reply)
+            clean_reply = parsed_rich.content
             assistant_msg = await db.add_message(
                 session_id,
                 str(MessageRole.ASSISTANT),
-                strip_terminal_escape_sequences(response),
+                clean_reply,
             )
 
-            clean_reply = strip_terminal_escape_sequences(response)
             try:
                 from services.session_title_service import SessionTitleService
 
@@ -744,7 +751,41 @@ class QueryProcessingService:
                     exc_info=True,
                 )
 
-            if allow_structured_ui:
+            if parsed_rich.had_trailer and allow_structured_ui:
+                try:
+                    rich_stats = await apply_rich_reply(
+                        db=db,
+                        session_id=session_id,
+                        message_id=int(assistant_msg["id"]),
+                        kb_root=agent_kb,
+                        parsed=parsed_rich,
+                        apply_structured_ui=True,
+                    )
+                    logger.info(
+                        "kb-rich-v1 applied session=%s message=%s attachments=%s sui=%s errors=%s",
+                        session_id,
+                        assistant_msg["id"],
+                        rich_stats.get("attachments"),
+                        rich_stats.get("structured_ui"),
+                        len(rich_stats.get("errors") or []),
+                    )
+                except Exception as rich_exc:
+                    logger.warning(
+                        "kb-rich-v1 apply failed (session_id=%s): %s",
+                        session_id,
+                        rich_exc,
+                        exc_info=True,
+                    )
+            elif parsed_rich.had_trailer:
+                logger.info(
+                    "kb-rich-v1 stripped (Interactive UI off) session=%s message=%s",
+                    session_id,
+                    assistant_msg["id"],
+                )
+
+            # Legacy choice buttons only when Interactive UI is on and agent did not
+            # emit a kb-rich-v1 trailer (artifacts / explicit SUI take precedence).
+            if allow_structured_ui and not parsed_rich.had_trailer:
                 try:
                     from kb_app_api.structured_ui.reply_suggest import attach_structured_ui_if_suggested
 
@@ -774,7 +815,7 @@ class QueryProcessingService:
                 session_id, changes, kb_path=agent_kb, api_user=api_user
             )
 
-            return response, changes
+            return clean_reply, changes
 
         except Exception as e:
             await _stop_query_progress_timer(timer_stop, timer_task)

@@ -57,6 +57,11 @@ def agent_env_from_client_meta(meta: Mapping[str, str] | None) -> dict[str, str]
         value = str(meta.get(meta_key) or "").strip()
         if value:
             env[env_key] = value
+    sui_raw = str(meta.get("x-kb-structured-ui") or "").strip().lower()
+    if sui_raw:
+        env["KB_STRUCTURED_UI"] = (
+            "1" if sui_raw in ("1", "true", "yes", "on") else "0"
+        )
     return env
 
 
