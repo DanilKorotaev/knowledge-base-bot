@@ -282,6 +282,103 @@ class TestComposeMessage(unittest.TestCase):
         self.assertEqual(_file_type_for_upload("note.txt", b"hello"), "document")
 
 
+@unittest.skipUnless(TestClient is not None, "Нужен fastapi (requirements.txt бота)")
+class TestPostTextMessagePersistsUser(unittest.TestCase):
+    """Regression: text POST must persist user before jobs/SSE (leave-chat gap)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from config import config
+
+        config.KB_APP_JWT_SECRET = os.environ.get("KB_APP_JWT_SECRET", "test-jwt-secret")
+        config.ACCESS_MODE = "open"
+        config.KB_APP_API_BYPASS_ACCESS_CHECK = True
+        config.DB_TYPE = "sqlite"
+        config.DB_FILE = os.environ["DB_FILE"]
+        config.LOCAL_KB_PATH = Path(os.environ["LOCAL_KB_PATH"])
+        config.KB_APP_QUERY_JOBS_ENABLED = False
+
+        import utils.db_helpers as db_helpers
+
+        db_helpers._db_instance = None  # type: ignore[attr-defined]
+
+        from kb_app_api.main import app
+        from kb_app_api.tests.auth_test_helpers import bearer_headers
+
+        cls.client = TestClient(app)
+        cls.headers = bearer_headers(cls.client, login="t_" + cls.__name__[:20].lower())
+
+    def _create_session(self) -> str:
+        response = self.client.post(
+            "/api/sessions",
+            headers=self.headers,
+            json={"title": "Text persist"},
+        )
+        self.assertEqual(response.status_code, 201)
+        return str(response.json()["session"]["id"])
+
+    @patch(
+        "kb_app_api.routes.messages.QueryProcessingService.process_query_for_api",
+        new_callable=AsyncMock,
+    )
+    def test_json_text_post_persists_user_before_pipeline(
+        self, mock_process: AsyncMock
+    ) -> None:
+        mock_process.return_value = ("ok", [])
+        sid = self._create_session()
+        response = self.client.post(
+            f"/api/sessions/{sid}/messages",
+            headers=self.headers,
+            json={
+                "content": "Проверка заполненности черновика после отправки",
+                "use_knowledge_base": True,
+                "client_message_id": "text-persist-001",
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+        body = response.json()
+        user = next(message for message in body["messages"] if message["role"] == "user")
+        self.assertIn("Проверка заполненности", user["content"])
+        self.assertEqual(user.get("client_message_id"), "text-persist-001")
+        self.assertIn("user_message_acked", body)
+        mock_process.assert_awaited_once()
+        self.assertFalse(mock_process.await_args.kwargs["save_user_message"])
+
+    @patch(
+        "kb_app_api.routes.messages.QueryProcessingService.process_query_for_api",
+        new_callable=AsyncMock,
+    )
+    def test_sse_text_post_acks_persisted_user(self, mock_process: AsyncMock) -> None:
+        mock_process.return_value = ("streamed", [])
+        sid = self._create_session()
+        client_id = "text-persist-sse-001"
+        with self.client.stream(
+            "POST",
+            f"/api/sessions/{sid}/messages",
+            headers={**self.headers, "Accept": "text/event-stream"},
+            json={"content": "leave chat mid-stream", "client_message_id": client_id},
+        ) as response:
+            self.assertEqual(response.status_code, 200)
+            events: list[dict] = []
+            for line in response.iter_lines():
+                if not line or not line.startswith("data: "):
+                    continue
+                payload = json.loads(line[6:])
+                events.append(payload)
+                if payload.get("done") is True:
+                    break
+        self.assertIn("user_message_acked", events[0])
+        self.assertEqual(events[0]["user_message_acked"]["client_message_id"], client_id)
+        # User row must exist even if the client disconnects after the ack.
+        listed = self.client.get(
+            f"/api/sessions/{sid}/messages",
+            headers=self.headers,
+        )
+        self.assertEqual(listed.status_code, 200)
+        user = next(m for m in listed.json()["messages"] if m["role"] == "user")
+        self.assertEqual(user["content"], "leave chat mid-stream")
+
+
 if __name__ == "__main__":
     smoke.setUpModule()
     unittest.main()
