@@ -484,6 +484,7 @@ async def _run_compose_pipeline(
 class PostMessageBody(BaseModel):
     content: str = Field(..., min_length=1, max_length=32000)
     use_knowledge_base: bool = True
+    client_message_id: str | None = None
 
 
 @router.get("/{session_id}/messages")
@@ -532,6 +533,11 @@ async def post_message(
     body: PostMessageBody,
     accept: Annotated[str | None, Header()] = None,
 ) -> Response:
+    """
+    Text-only send. Persist the user row *before* the query job/SSE pipeline so a
+    client disconnect (leave chat) cannot leave an assistant reply without a user
+    turn — same contract as ``/messages/compose``.
+    """
     sid = parse_session_id(session_id)
     await require_session_for_user(sid, user["id"])
 
@@ -539,88 +545,55 @@ async def post_message(
     tid = telegram_id_for_jobs(user)
     allow_sui = structured_ui_allowed_from_headers(request.headers)
     agent_ctx = _agent_context_for_request(request, sid=sid, user_id=int(user["id"]), user=user)
-
-    if wants_sse:
-        queue: asyncio.Queue[SSEQueueItem] = asyncio.Queue()
-        err_holder: list[BaseException | None] = [None]
-
-        async def on_chunk(chunk: str) -> None:
-            await queue.put(("delta", chunk))
-
-        async def on_activity(label: str) -> None:
-            await queue.put(("activity", label))
-
-        async def run_pipeline() -> None:
-            bridged = False
-            try:
-                if config.KB_APP_QUERY_JOBS_ENABLED:
-                    await enqueue_and_bridge_pipeline(
-                        session_id=sid,
-                        user_id=int(user["id"]),
-                        telegram_user_id=tid,
-                        query_text=body.content,
-                        use_kb=body.use_knowledge_base,
-                        attached_files=None,
-                        allow_structured_ui=allow_sui,
-                        queue=queue,
-                        err_holder=err_holder,
-                        agent_context=agent_ctx,
-                    )
-                    bridged = True
-                    return
-                qps = QueryProcessingService()
-                await qps.process_query_for_api(
-                    body.content,
-                    sid,
-                    tid,
-                    use_knowledge_base=body.use_knowledge_base,
-                    on_chunk=on_chunk,
-                    on_activity=on_activity,
-                    allow_structured_ui=allow_sui,
-                    kb_path=resolve_agent_kb_root(user),
-                    agent_context=agent_ctx,
-                    kb_user_id=int(user["id"]),
-                )
-            except BaseException as e:
-                err_holder[0] = e
-            finally:
-                if not bridged:
-                    await queue.put(None)
-
-        return StreamingResponse(
-            _stream_assistant_sse(
-                session_id=sid,
-                queue=queue,
-                err_holder=err_holder,
-                run_pipeline=run_pipeline,
-            ),
-            media_type="text/event-stream",
-            headers=SSE_STREAM_HEADERS,
-        )
-
-    try:
-        await run_query_inline_or_job(
-            session_id=sid,
-            user_id=int(user["id"]),
-            telegram_user_id=tid,
-            query_text=body.content,
-            use_kb=body.use_knowledge_base,
-            attached_files=None,
-            allow_structured_ui=allow_sui,
-            on_chunk=None,
-            on_activity=None,
-            kb_path=resolve_agent_kb_root(user),
-            agent_context=agent_ctx,
-        )
-    except RuntimeError as e:
-        raise APIError("processing_error", str(e), status_code=500) from e
+    normalized_client_id = _normalize_client_message_id(body.client_message_id)
 
     from utils.db_helpers import get_db
 
     db = await get_db()
-    all_msgs = await db.get_session_messages(sid)
-    payload = {"messages": await enrich_session_messages(sid, all_msgs)}
-    return JSONResponse(content=payload, status_code=201)
+    existing = None
+    if normalized_client_id:
+        existing = await db.get_message_by_client_id(sid, normalized_client_id)
+
+    if existing is not None:
+        message_id = int(existing["id"])
+        skip_pipeline = await _session_has_assistant_after(sid, message_id)
+        query_text = str(existing.get("content") or body.content)
+        logger.info(
+            "text message idempotent replay session_id=%s message_id=%s client_message_id=%s skip_pipeline=%s",
+            sid,
+            message_id,
+            normalized_client_id,
+            skip_pipeline,
+        )
+    else:
+        user_msg = await db.add_message(
+            sid,
+            "user",
+            body.content,
+            client_message_id=normalized_client_id,
+        )
+        message_id = int(user_msg["id"])
+        skip_pipeline = False
+        query_text = body.content
+
+    ack = _user_message_ack_payload(
+        message_id=message_id,
+        client_message_id=normalized_client_id,
+    )
+    return await _run_compose_pipeline(
+        sid=sid,
+        tid=tid,
+        user_id=int(user["id"]),
+        query_text=query_text,
+        use_kb=body.use_knowledge_base,
+        attached_files=[],
+        wants_sse=bool(wants_sse),
+        allow_structured_ui=allow_sui,
+        user_message_ack=ack,
+        skip_pipeline=skip_pipeline,
+        kb_path=resolve_agent_kb_root(user),
+        agent_context=agent_ctx,
+    )
 
 
 @router.post("/{session_id}/attachments")
