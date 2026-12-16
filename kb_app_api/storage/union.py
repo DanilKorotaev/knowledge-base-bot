@@ -209,8 +209,7 @@ async def pull_bindings(user: dict[str, Any]) -> None:
                 logger.warning("union nextcloud pull failed user_id=%s", user.get("id"))
         elif row.get("provider") == PROVIDER_YANDEX_DISK:
             meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
-            remote = str(row.get("remote_root") or "/").strip() or "/"
-            if not meta.get("folder_chosen") or remote == "/":
+            if not meta.get("folder_chosen"):
                 continue
             try:
                 await yandex_disk.sync_folder(row, local_root_for_binding(vault, row))

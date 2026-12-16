@@ -145,8 +145,6 @@ async def patch_binding(
 ) -> dict[str, Any]:
     await _yandex_binding(int(user["id"]), binding_id)
     remote_root = normalize_disk_path(body.remote_root)
-    if remote_root == "/":
-        raise APIError("folder_required", "Выберите папку базы, а не весь Диск")
     updated = await set_binding_folder(int(user["id"]), binding_id, remote_root)
     if not updated:
         raise APIError("not_found", "Подключение Яндекс.Диска не найдено", status_code=404)

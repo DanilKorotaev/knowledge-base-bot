@@ -17,8 +17,16 @@ from kb_app_api.storage.yandex_oauth import YandexAuthError, access_token_for, r
 logger = logging.getLogger(__name__)
 
 API = "https://cloud-api.yandex.net/v1/disk"
-SYNC_FILE_LIMIT = 30
-SYNC_MAX_BYTES = 8 * 1024 * 1024
+_PAGE = 200
+
+
+def sync_limits() -> tuple[int | None, int | None]:
+    """Optional caps: max files, max bytes per file.
+
+    ``None`` means unlimited. A later admin setting can return numbers here.
+    Nothing is capped until that setting exists.
+    """
+    return None, None
 
 
 def normalize_disk_path(path: str) -> str:
@@ -103,26 +111,37 @@ async def _request(
 
 async def list_dir(binding: dict[str, Any], path: str = "/") -> list[dict[str, Any]]:
     disk_path = normalize_disk_path(path)
-    payload = await _request(
-        binding,
-        "GET",
-        f"{API}/resources",
-        params={"path": disk_path, "limit": 200},
-    )
-    embedded = payload.get("_embedded") if isinstance(payload, dict) else None
-    items = embedded.get("items") if isinstance(embedded, dict) else []
     result: list[dict[str, Any]] = []
-    for item in items or []:
-        if not isinstance(item, dict):
-            continue
-        result.append(
-            {
-                "name": item.get("name") or "",
-                "path": _display_path(str(item.get("path") or "")),
-                "type": "dir" if item.get("type") == "dir" else "file",
-                "size": int(item.get("size") or 0),
-            }
+    seen_paths: set[str] = set()
+    offset = 0
+    while True:
+        payload = await _request(
+            binding,
+            "GET",
+            f"{API}/resources",
+            params={"path": disk_path, "limit": _PAGE, "offset": offset},
         )
+        embedded = payload.get("_embedded") if isinstance(payload, dict) else None
+        items = embedded.get("items") if isinstance(embedded, dict) else []
+        page = [item for item in items or [] if isinstance(item, dict)]
+        added = 0
+        for item in page:
+            path = _display_path(str(item.get("path") or ""))
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
+            added += 1
+            result.append(
+                {
+                    "name": item.get("name") or "",
+                    "path": path,
+                    "type": "dir" if item.get("type") == "dir" else "file",
+                    "size": int(item.get("size") or 0),
+                }
+            )
+        if added == 0 or len(page) < _PAGE:
+            break
+        offset += len(page)
     return result
 
 
@@ -159,10 +178,32 @@ async def download_bytes(binding: dict[str, Any], remote_path: str) -> bytes:
     href = slot.get("href") if isinstance(slot, dict) else ""
     if not href:
         raise YandexDiskError(502, "no_download_href")
-    response = await yandex_http.request("GET", str(href))
+    response = await yandex_http.request("GET", str(href), timeout=None)
     if response.status_code >= 400:
         raise YandexDiskError(response.status_code, "download_failed")
     return response.content
+
+
+async def download_to_path(binding: dict[str, Any], remote_path: str, dest: Path) -> None:
+    disk_path = normalize_disk_path(remote_path)
+    slot = await _request(
+        binding,
+        "GET",
+        f"{API}/resources/download",
+        params={"path": disk_path},
+    )
+    href = slot.get("href") if isinstance(slot, dict) else ""
+    if not href:
+        raise YandexDiskError(502, "no_download_href")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_name(dest.name + ".part")
+    response = await yandex_http.request("GET", str(href), timeout=None, write_to=partial)
+    if response.status_code >= 400:
+        partial.unlink(missing_ok=True)
+        raise YandexDiskError(response.status_code, "download_failed")
+    if not partial.is_file():
+        partial.write_bytes(response.content)
+    partial.replace(dest)
 
 
 async def delete_path(binding: dict[str, Any], remote_path: str) -> None:
@@ -203,8 +244,7 @@ async def push_changes(binding: dict[str, Any], local_dir: Path, changes: list[d
     meta = binding.get("meta") if isinstance(binding.get("meta"), dict) else {}
     if not meta.get("folder_chosen"):
         raise APIError("folder_required", "Сначала выберите папку на Яндекс.Диске")
-    if normalize_disk_path(str(binding.get("remote_root") or "/")) == "/":
-        raise APIError("folder_required", "Выберите папку базы, а не весь Диск")
+    _max_files, max_bytes = sync_limits()
     for change in changes:
         relative = str(change.get("path") or "")
         remote = _remote_file(binding, relative)
@@ -216,7 +256,7 @@ async def push_changes(binding: dict[str, Any], local_dir: Path, changes: list[d
         if not local_file.is_file():
             continue
         payload = local_file.read_bytes()
-        if len(payload) > SYNC_MAX_BYTES:
+        if max_bytes is not None and len(payload) > max_bytes:
             logger.info("yandex push skipped oversized path=%s", relative)
             continue
         await upload_bytes(binding, remote, payload)
@@ -235,44 +275,42 @@ async def _download_tree(
     local_dir: Path,
     state: dict[str, int],
     seen: set[str],
-    depth: int = 0,
 ) -> None:
-    current = normalize_disk_path(remote)
-    if current in seen or depth > 8:
-        state["skipped"] += 1
-        return
-    seen.add(current)
-    local_dir.mkdir(parents=True, exist_ok=True)
-    for item in await list_dir(binding, current):
-        name = _safe_name(str(item.get("name") or ""))
-        if not name:
-            state["skipped"] += 1
+    max_files, max_bytes = sync_limits()
+    stack: list[tuple[str, Path]] = [(normalize_disk_path(remote), local_dir)]
+    while stack:
+        current, folder = stack.pop()
+        if current in seen:
             continue
-        if item.get("type") == "dir":
-            child = normalize_disk_path(str(item.get("path") or f"{current}/{name}"))
-            if child == current or child in seen:
+        seen.add(current)
+        folder.mkdir(parents=True, exist_ok=True)
+        for item in await list_dir(binding, current):
+            name = _safe_name(str(item.get("name") or ""))
+            if not name:
+                state["skipped"] += 1
                 continue
-            await _download_tree(binding, child, local_dir / name, state, seen, depth + 1)
-            continue
-        if state["downloaded"] >= SYNC_FILE_LIMIT or int(item.get("size") or 0) > SYNC_MAX_BYTES:
-            state["skipped"] += 1
-            continue
-        payload = await download_bytes(binding, str(item.get("path") or ""))
-        if len(payload) > SYNC_MAX_BYTES:
-            state["skipped"] += 1
-            continue
-        (local_dir / name).write_bytes(payload)
-        state["downloaded"] += 1
+            if item.get("type") == "dir":
+                child = normalize_disk_path(str(item.get("path") or f"{current}/{name}"))
+                if child == current or child in seen:
+                    continue
+                stack.append((child, folder / name))
+                continue
+            size = int(item.get("size") or 0)
+            if (max_files is not None and state["downloaded"] >= max_files) or (
+                max_bytes is not None and size > max_bytes
+            ):
+                state["skipped"] += 1
+                continue
+            await download_to_path(binding, str(item.get("path") or ""), folder / name)
+            state["downloaded"] += 1
 
 
 async def sync_folder(binding: dict[str, Any], local_dir: Path) -> dict[str, Any]:
-    """Download the chosen folder, including nested folders, up to the file cap."""
+    """Download the chosen folder, including nested folders. The root may be the whole Disk."""
     meta = binding.get("meta") if isinstance(binding.get("meta"), dict) else {}
     if not meta.get("folder_chosen"):
         raise APIError("folder_required", "Сначала выберите папку на Яндекс.Диске")
     remote_root = normalize_disk_path(str(binding.get("remote_root") or "/"))
-    if remote_root == "/":
-        raise APIError("folder_required", "Выберите папку базы, а не весь Диск")
     state = {"downloaded": 0, "skipped": 0}
     await _download_tree(binding, remote_root, local_dir, state, set())
     logger.info(

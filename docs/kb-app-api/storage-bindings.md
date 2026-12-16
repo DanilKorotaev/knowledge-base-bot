@@ -77,7 +77,7 @@ Turning the provider on requires client id, secret, and an https redirect (http 
 
 `POST /api/storage/bindings/yandex/oauth/start` returns `503 yandex_disk_disabled` while that switch is off. When it is on, the response is `{ "authorize_url", "state" }`. Yandex redirects the browser to `GET /api/storage/bindings/yandex/oauth/callback`, which stores the encrypted tokens and sends the user to `/app/?yandex=connected`. The web app opens Settings from that flag. `POST` on the same path is the same exchange for a client that already has the code. Tokens are not in either response.
 
-`GET /api/storage/bindings/{id}/folders?path=` lists child folders. `PATCH` sets `remote_root`. `POST …/sync` downloads files that sit directly in that folder into `workspaces/yandex-disk/` (at most 30 files, 8 MB each). The whole disk is not copied.
+`GET /api/storage/bindings/{id}/folders?path=` lists child folders. `PATCH` sets `remote_root`, including `/` for the whole Disk. `POST …/sync` downloads that location, nested folders included, into `workspaces/yandex-disk/`. There is no default file-count or file-size cap; `sync_limits()` is the hook for a later admin quota.
 
 The button is in the web app Settings at `/app/`. iOS uses the same API later.
 
@@ -89,4 +89,4 @@ The agent cwd stays the user vault. After the one-time union move, Nextcloud fil
 
 `kb_app_api/tests/test_storage_provider_settings.py` — Yandex stays off until admin settings exist; the secret is masked and is not logged.
 
-`kb_app_api/tests/test_yandex_oauth.py` — code exchange, folder choice, and a capped download, with the Disk API mocked.
+`kb_app_api/tests/test_yandex_oauth.py` — code exchange, folder choice (including the disk root), and a download, with the Disk API mocked.
