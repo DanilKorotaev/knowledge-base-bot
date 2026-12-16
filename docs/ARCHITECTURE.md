@@ -42,7 +42,7 @@
 | Shared Bearer / `KB_APP_API_TELEGRAM_ID` | JWT access + refresh, `users.login` |
 | Whitelist `telegram_id` как primary | App user; `telegram_id` nullable (link later) |
 | Один `LOCAL_KB_PATH` на всех | `LOCAL_KB_PATH/users/<login>/` (`vault_root_relative`) |
-| Bot Nextcloud share (`NEXTCLOUD_BOT_*`) | Per-user App Password + `kb_folder` |
+| Bot Nextcloud share (`NEXTCLOUD_BOT_*`) | Per-user App Password + `kb_folder`, mirrored as a `user_storage_bindings` row |
 
 Контракт HTTP/JSON для клиента: iOS `docs/KB_APP_API_CONTRACT.md` (репозиторий knowledge-base-app-ios).
 
@@ -54,6 +54,10 @@
   - `host` — cwd = vault, без soft-jail (операторский режим)
 - Env scrub для `cursor-agent`: не светить host secrets процессу агента.
 - Относительный путь vault для бота/legacy: `KB_BOT_VAULT_RELATIVE` / cutover docs (ops).
+
+## Storage bindings
+
+Nextcloud is one row in `user_storage_bindings` (`provider=nextcloud`), not a special case baked only into `users`. `kb_folder` and `nc_app_password_enc` stay as a cache of that row until vaults move under `workspaces/`. `local_subdir` is empty in that layout: sync still mirrors the vault root. `GET /api/storage/bindings` never returns credentials. Contract: [kb-app-api/storage-bindings.md](kb-app-api/storage-bindings.md).
 
 ## Runtime: где крутится API
 
@@ -72,6 +76,7 @@
 | Entry | `main.py`, `deps.py`, `errors.py` | App, JWT user, ошибки |
 | Auth | `auth_service`, `jwt_tokens`, `passwords`, `routes/auth.py`, `routes/me.py` | Register/login/refresh, `/me`, NC folders |
 | NC provision | `nextcloud_provision`, `nc_token_crypto`, `kb_folder` | NC user + App Password |
+| Storage | `storage/`, `routes/storage` | Bindings + `StorageAdapter`; NC is the first provider |
 | Chat | `routes/sessions`, `messages`, `attachments`, `voice`, `share` | Сессии, compose, голос, шаринг |
 | Jobs | `query_jobs/` | Фоновый Cursor, SSE |
 | Boards | `boards/`, `boards_catalog`, `routes/boards` | Overview/Actions, presets |

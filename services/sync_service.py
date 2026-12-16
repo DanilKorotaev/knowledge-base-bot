@@ -25,6 +25,7 @@ class SyncService:
         self,
         local_kb_path: Optional[Path] = None,
         nextcloud_service: Optional[NextCloudService] = None,
+        adapter: Optional[Any] = None,
     ):
         if local_kb_path is not None:
             self.local_kb_path = Path(local_kb_path)
@@ -33,6 +34,7 @@ class SyncService:
             self.local_kb_path = (
                 (config.LOCAL_KB_PATH / rel).resolve() if rel else config.LOCAL_KB_PATH
             )
+        self.adapter = adapter
         self.nextcloud_service = nextcloud_service or NextCloudService()
         self.enabled = config.ENABLE_SYNC and self.nextcloud_service.enabled
         self.sync_interval = config.SYNC_INTERVAL
@@ -51,27 +53,44 @@ class SyncService:
         self._notify_cooldown = timedelta(seconds=30)  # Минимум 30 секунд между уведомлениями
 
     @classmethod
-    def for_user(cls, user: Dict[str, Any]) -> "SyncService":
+    def for_user(
+        cls,
+        user: Dict[str, Any],
+        binding: Optional[Dict[str, Any]] = None,
+    ) -> "SyncService":
         """
-        Per-user sync: local vault root ↔ NC home/kb_folder via user's App Password.
+        Per-user sync through the Nextcloud storage adapter.
 
-        If the user has no App Password, returns a disabled SyncService (does not
-        fall back to the bot account).
+        ``binding`` is the ``user_storage_bindings`` row when the caller has it.
+        Otherwise the legacy user columns (kb_folder / nc_app_password_enc) are
+        the cache of that row. No App Password → disabled sync, no bot account.
         """
+        from kb_app_api.storage.adapter import adapter_for_binding
+        from kb_app_api.storage.bindings import (
+            binding_from_user_cache,
+            local_root_for_binding,
+        )
         from kb_app_api.vault_paths import absolute_vault_root
 
+        resolved = binding if binding is not None else binding_from_user_cache(user)
         vault = absolute_vault_root(user)
-        nc = NextCloudService.for_user(user)
-        if nc is None:
+        local = local_root_for_binding(vault, resolved)
+        adapter = adapter_for_binding(user, resolved)
+        if not adapter.enabled or adapter.service is None:
             logger.info(
                 "Per-user NC sync disabled (no app password) for %s",
                 user.get("login") or user.get("id"),
             )
             return cls(
-                local_kb_path=vault,
+                local_kb_path=local,
                 nextcloud_service=NextCloudService(username="", password=""),
+                adapter=adapter,
             )
-        return cls(local_kb_path=vault, nextcloud_service=nc)
+        return cls(
+            local_kb_path=local,
+            nextcloud_service=adapter.service,
+            adapter=adapter,
+        )
     
     def set_notify_callback(self, callback: Callable[[str, bool], Awaitable[None]]) -> None:
         """Установить callback для уведомлений о синхронизации"""

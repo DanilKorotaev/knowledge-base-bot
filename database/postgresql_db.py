@@ -8,6 +8,57 @@ from typing import Optional, List, Dict, Any, Union
 from .base import DatabaseInterface
 from config import config
 
+_BINDING_SELECT = """
+    id, user_id, provider, label, remote_root, local_subdir,
+    credentials_enc, status, meta, created_at, updated_at
+"""
+
+_PG_NEXTCLOUD_BINDING_BACKFILL = """
+INSERT INTO user_storage_bindings (
+    user_id, provider, label, remote_root, local_subdir,
+    credentials_enc, status, meta
+)
+SELECT
+    id, 'nextcloud', 'Nextcloud',
+    COALESCE(NULLIF(kb_folder, ''), '/'),
+    '',
+    nc_app_password_enc,
+    CASE
+        WHEN nc_app_password_enc IS NOT NULL AND nc_app_password_enc <> ''
+        THEN 'active' ELSE 'disabled'
+    END,
+    '{"layout":"vault-root"}'
+FROM users
+WHERE (nextcloud_username IS NOT NULL AND nextcloud_username <> '')
+   OR (nc_app_password_enc IS NOT NULL AND nc_app_password_enc <> '')
+ON CONFLICT (user_id, provider) DO NOTHING
+"""
+
+_PG_NEXTCLOUD_BINDING_UPSERT = """
+INSERT INTO user_storage_bindings (
+    user_id, provider, label, remote_root, local_subdir,
+    credentials_enc, status, meta, updated_at
+)
+SELECT
+    id, 'nextcloud', 'Nextcloud',
+    COALESCE(NULLIF(kb_folder, ''), '/'),
+    '',
+    nc_app_password_enc,
+    CASE
+        WHEN nc_app_password_enc IS NOT NULL AND nc_app_password_enc <> ''
+        THEN 'active' ELSE 'disabled'
+    END,
+    '{"layout":"vault-root"}',
+    NOW()
+FROM users
+WHERE id = $1
+ON CONFLICT (user_id, provider) DO UPDATE SET
+    remote_root = EXCLUDED.remote_root,
+    credentials_enc = EXCLUDED.credentials_enc,
+    status = EXCLUDED.status,
+    updated_at = NOW()
+"""
+
 
 class PostgreSQLDatabase(DatabaseInterface):
     """Реализация работы с PostgreSQL"""
@@ -318,7 +369,28 @@ class PostgreSQLDatabase(DatabaseInterface):
                 CREATE INDEX IF NOT EXISTS idx_auth_refresh_user
                 ON auth_refresh_sessions(user_id)
             """)
-    
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS user_storage_bindings (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    provider TEXT NOT NULL,
+                    label TEXT,
+                    remote_root TEXT NOT NULL DEFAULT '/',
+                    local_subdir TEXT NOT NULL DEFAULT '',
+                    credentials_enc TEXT,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    meta TEXT,
+                    created_at TIMESTAMPTZ DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ DEFAULT NOW(),
+                    UNIQUE(user_id, provider)
+                )
+            """)
+            await conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_storage_bindings_user
+                ON user_storage_bindings(user_id)
+            """)
+            await conn.execute(_PG_NEXTCLOUD_BINDING_BACKFILL)
+
     async def ensure_user(self, telegram_id: int, username: Optional[str] = None) -> Dict[str, Any]:
         """Создать или обновить пользователя"""
         async with self.pool.acquire() as conn:
@@ -472,7 +544,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                 cursor_isolation,
                 is_admin,
             )
-            return self._normalize_user(dict(row))
+            user = self._normalize_user(dict(row))
+            await self._upsert_nextcloud_binding_on(conn, int(user["id"]))
+            return user
 
     async def update_user_password(
         self, user_id: int, password_hash: str, *, must_change_password: bool = False
@@ -493,21 +567,47 @@ class PostgreSQLDatabase(DatabaseInterface):
         self, user_id: int, nc_app_password_enc: Optional[str]
     ) -> None:
         async with self.pool.acquire() as conn:
-            await conn.execute(
-                "UPDATE users SET nc_app_password_enc = $2 WHERE id = $1",
-                user_id,
-                nc_app_password_enc,
-            )
+            async with conn.transaction():
+                await conn.execute(
+                    "UPDATE users SET nc_app_password_enc = $2 WHERE id = $1",
+                    user_id,
+                    nc_app_password_enc,
+                )
+                await self._upsert_nextcloud_binding_on(conn, user_id)
 
     async def set_user_kb_folder(self, user_id: int, kb_folder: str) -> str:
         folder = kb_folder or "/"
         async with self.pool.acquire() as conn:
-            await conn.execute(
-                "UPDATE users SET kb_folder = $2 WHERE id = $1",
-                user_id,
-                folder,
-            )
+            async with conn.transaction():
+                await conn.execute(
+                    "UPDATE users SET kb_folder = $2 WHERE id = $1",
+                    user_id,
+                    folder,
+                )
+                await self._upsert_nextcloud_binding_on(conn, user_id)
         return folder
+
+    async def _upsert_nextcloud_binding_on(self, conn: Any, user_id: int) -> None:
+        await conn.execute(_PG_NEXTCLOUD_BINDING_UPSERT, user_id)
+
+    async def backfill_nextcloud_bindings(self) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(_PG_NEXTCLOUD_BINDING_BACKFILL)
+
+    async def list_storage_bindings(self, user_id: int) -> List[Dict[str, Any]]:
+        from kb_app_api.storage.bindings import normalize_binding_row
+
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT {_BINDING_SELECT}
+                FROM user_storage_bindings
+                WHERE user_id = $1
+                ORDER BY id
+                """,
+                user_id,
+            )
+        return [normalize_binding_row(dict(row)) for row in rows]
 
     async def create_refresh_session(
         self, user_id: int, token_hash: str, expires_at: datetime

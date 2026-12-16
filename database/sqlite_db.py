@@ -8,6 +8,57 @@ from typing import Optional, List, Dict, Any
 from .base import DatabaseInterface
 from config import config
 
+_BINDING_SELECT = """
+    id, user_id, provider, label, remote_root, local_subdir,
+    credentials_enc, status, meta, created_at, updated_at
+"""
+
+_SQLITE_NEXTCLOUD_BINDING_BACKFILL = """
+INSERT INTO user_storage_bindings (
+    user_id, provider, label, remote_root, local_subdir,
+    credentials_enc, status, meta
+)
+SELECT
+    id, 'nextcloud', 'Nextcloud',
+    COALESCE(NULLIF(kb_folder, ''), '/'),
+    '',
+    nc_app_password_enc,
+    CASE
+        WHEN nc_app_password_enc IS NOT NULL AND nc_app_password_enc != ''
+        THEN 'active' ELSE 'disabled'
+    END,
+    '{"layout":"vault-root"}'
+FROM users
+WHERE (nextcloud_username IS NOT NULL AND nextcloud_username != '')
+   OR (nc_app_password_enc IS NOT NULL AND nc_app_password_enc != '')
+ON CONFLICT(user_id, provider) DO NOTHING
+"""
+
+_SQLITE_NEXTCLOUD_BINDING_UPSERT = """
+INSERT INTO user_storage_bindings (
+    user_id, provider, label, remote_root, local_subdir,
+    credentials_enc, status, meta, updated_at
+)
+SELECT
+    id, 'nextcloud', 'Nextcloud',
+    COALESCE(NULLIF(kb_folder, ''), '/'),
+    '',
+    nc_app_password_enc,
+    CASE
+        WHEN nc_app_password_enc IS NOT NULL AND nc_app_password_enc != ''
+        THEN 'active' ELSE 'disabled'
+    END,
+    '{"layout":"vault-root"}',
+    CURRENT_TIMESTAMP
+FROM users
+WHERE id = ?
+ON CONFLICT(user_id, provider) DO UPDATE SET
+    remote_root = excluded.remote_root,
+    credentials_enc = excluded.credentials_enc,
+    status = excluded.status,
+    updated_at = CURRENT_TIMESTAMP
+"""
+
 
 class SQLiteDatabase(DatabaseInterface):
     """Реализация работы с SQLite"""
@@ -266,7 +317,28 @@ class SQLiteDatabase(DatabaseInterface):
                 CREATE INDEX IF NOT EXISTS idx_auth_refresh_user
                 ON auth_refresh_sessions(user_id)
             """)
-            
+            await db.execute("""
+                CREATE TABLE IF NOT EXISTS user_storage_bindings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    provider TEXT NOT NULL,
+                    label TEXT,
+                    remote_root TEXT NOT NULL DEFAULT '/',
+                    local_subdir TEXT NOT NULL DEFAULT '',
+                    credentials_enc TEXT,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    meta TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, provider)
+                )
+            """)
+            await db.execute("""
+                CREATE INDEX IF NOT EXISTS idx_storage_bindings_user
+                ON user_storage_bindings(user_id)
+            """)
+            await db.execute(_SQLITE_NEXTCLOUD_BINDING_BACKFILL)
+
             await db.commit()
 
     def _row_to_user(self, row: Any) -> Dict[str, Any]:
@@ -475,7 +547,10 @@ class SQLiteDatabase(DatabaseInterface):
                 (login,),
             )
             row = await cursor.fetchone()
-            return self._row_to_user(row)
+            user = self._row_to_user(row)
+            await self._upsert_nextcloud_binding_on(db, int(user["id"]))
+            await db.commit()
+            return user
 
     async def update_user_password(
         self, user_id: int, password_hash: str, *, must_change_password: bool = False
@@ -498,6 +573,7 @@ class SQLiteDatabase(DatabaseInterface):
                 "UPDATE users SET nc_app_password_enc = ? WHERE id = ?",
                 (nc_app_password_enc, user_id),
             )
+            await self._upsert_nextcloud_binding_on(db, user_id)
             await db.commit()
 
     async def set_user_kb_folder(self, user_id: int, kb_folder: str) -> str:
@@ -507,8 +583,33 @@ class SQLiteDatabase(DatabaseInterface):
                 "UPDATE users SET kb_folder = ? WHERE id = ?",
                 (folder, user_id),
             )
+            await self._upsert_nextcloud_binding_on(db, user_id)
             await db.commit()
         return folder
+
+    async def _upsert_nextcloud_binding_on(self, db: Any, user_id: int) -> None:
+        await db.execute(_SQLITE_NEXTCLOUD_BINDING_UPSERT, (user_id,))
+
+    async def backfill_nextcloud_bindings(self) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(_SQLITE_NEXTCLOUD_BINDING_BACKFILL)
+            await db.commit()
+
+    async def list_storage_bindings(self, user_id: int) -> List[Dict[str, Any]]:
+        from kb_app_api.storage.bindings import binding_from_sequence
+
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                f"""
+                SELECT {_BINDING_SELECT}
+                FROM user_storage_bindings
+                WHERE user_id = ?
+                ORDER BY id
+                """,
+                (user_id,),
+            )
+            rows = await cursor.fetchall()
+        return [binding_from_sequence(tuple(row)) for row in rows]
 
     async def create_refresh_session(
         self, user_id: int, token_hash: str, expires_at: datetime

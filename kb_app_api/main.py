@@ -50,6 +50,7 @@ from kb_app_api.routes import (
     remote_ui,
     sessions,
     share,
+    storage,
     ui_events,
     voice,
 )
@@ -113,6 +114,7 @@ app.include_router(auth.router, prefix="/api")
 app.include_router(admin_users.router, prefix="/api")
 app.include_router(capabilities.router, prefix="/api")
 app.include_router(sessions.router, prefix="/api")
+app.include_router(storage.router, prefix="/api")
 app.include_router(messages.router, prefix="/api")
 app.include_router(ui_events.router, prefix="/api")
 app.include_router(attachments.router, prefix="/api")

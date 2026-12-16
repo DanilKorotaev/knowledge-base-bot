@@ -11,6 +11,7 @@
 | Guide | Routes / packages | Status |
 |-------|-------------------|--------|
 | [auth.md](auth.md) | `routes/auth`, `routes/me`, NC provision | ✅ |
+| [storage-bindings.md](storage-bindings.md) | `routes/storage`, `storage/` | ✅ |
 | [sessions-messages.md](sessions-messages.md) | sessions, messages, attachments, share, files | ✅ |
 | [voice-jobs.md](voice-jobs.md) | `voice`, `query_jobs/`, `/api/jobs` | ✅ |
 | [boards-presets.md](boards-presets.md) | `boards/`, presets | ✅ |
