@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Cookie, Depends, Query
 from pydantic import BaseModel, Field
 
 from config import config
@@ -42,6 +42,14 @@ class PatchMeBody(BaseModel):
     kb_folder: Optional[str] = Field(default=None, max_length=512)
 
 
+class TelegramWebAppBody(BaseModel):
+    init_data: str = Field(..., min_length=10)
+
+
+class TelegramHandoffBody(BaseModel):
+    handoff: str = Field(..., min_length=20)
+
+
 class CreateNcFolderBody(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     parent: Optional[str] = Field(default="/", max_length=512)
@@ -66,6 +74,69 @@ async def register(body: RegisterBody) -> dict[str, Any]:
         email=body.email,
         signup_source="self",
     )
+    return await auth_service.issue_tokens(db, user)
+
+
+@router.post("/telegram/webapp")
+async def telegram_webapp(body: TelegramWebAppBody) -> dict[str, Any]:
+    """Exchange Telegram Mini App initData for the same JWT pair as login."""
+    from miniapp.api.auth import validate_init_data
+    from kb_app_api.telegram_link import LINK_REQUIRED, telegram_linked
+    from utils.db_helpers import get_db
+
+    user_data = validate_init_data(body.init_data, config.TELEGRAM_TOKEN or "")
+    telegram_id = int(user_data["id"]) if user_data and user_data.get("id") else 0
+    if telegram_id <= 0:
+        raise APIError("unauthorized", "Не удалось проверить Telegram", status_code=401)
+
+    db = await get_db()
+    user = await db.get_user_by_telegram_id(telegram_id)
+    if not user or not user.get("login") or not telegram_linked(user):
+        raise APIError("forbidden", LINK_REQUIRED, status_code=403)
+    if user.get("is_allowed") is False:
+        raise APIError("forbidden", "Аккаунт отключён", status_code=403)
+    return await auth_service.issue_tokens(db, user)
+
+
+@router.get("/telegram/oidc/start")
+async def telegram_oidc_start(client: str = Query(default="")):
+    """Send the browser to Telegram. The return address is fixed in BotFather.
+
+    client=app asks for the native return. The scheme comes from server config.
+    """
+    from kb_app_api.telegram_oidc import begin_login
+
+    return begin_login(client)
+
+
+@router.get("/telegram/callback")
+async def telegram_oidc_callback(
+    code: str = Query(default=""),
+    state: str = Query(default=""),
+    error: str = Query(default=""),
+    kb_tg_oidc: Annotated[str | None, Cookie()] = None,
+):
+    from kb_app_api.telegram_oidc import error_redirect, finish_login
+
+    if error:
+        return error_redirect("denied" if error == "access_denied" else "failed", kb_tg_oidc)
+    return await finish_login(code=code, state=state, cookie=kb_tg_oidc)
+
+
+@router.post("/telegram/oidc/exchange")
+async def telegram_oidc_exchange(body: TelegramHandoffBody) -> dict[str, Any]:
+    """Turn the one-time handoff from the callback into the usual login tokens."""
+    from kb_app_api.telegram_link import telegram_linked
+    from kb_app_api.telegram_oidc import take_handoff
+    from utils.db_helpers import get_db
+
+    user_id = take_handoff(body.handoff)
+    db = await get_db()
+    user = await db.get_user_by_id(user_id)
+    if not user or not user.get("login") or not telegram_linked(user):
+        raise APIError("forbidden", "Telegram не привязан к аккаунту", status_code=403)
+    if user.get("is_allowed") is False:
+        raise APIError("forbidden", "Аккаунт отключён", status_code=403)
     return await auth_service.issue_tokens(db, user)
 
 
@@ -182,4 +253,36 @@ async def create_nc_folder(
 
 @router.get("/signup-status")
 async def signup_status() -> dict[str, Any]:
-    return {"open_signup": bool(config.KB_APP_OPEN_SIGNUP)}
+    from kb_app_api.telegram_oidc import app_login_available, configured
+
+    return {
+        "open_signup": bool(config.KB_APP_OPEN_SIGNUP),
+        "telegram_login": configured(),
+        "telegram_app_login": app_login_available(),
+    }
+
+
+@router.post("/telegram/link")
+async def start_telegram_link(
+    user: Annotated[dict[str, Any], Depends(get_api_user)],
+) -> dict[str, Any]:
+    """One-time code. The user sends ``/link CODE`` to the bot."""
+    from utils.db_helpers import get_db
+
+    from kb_app_api.telegram_link import issue_link_code
+
+    db = await get_db()
+    return await issue_link_code(db, int(user["id"]), purpose="link")
+
+
+@router.delete("/telegram/link")
+async def delete_telegram_link(
+    user: Annotated[dict[str, Any], Depends(get_api_user)],
+) -> dict[str, Any]:
+    from utils.db_helpers import get_db
+
+    from kb_app_api.telegram_link import unlink_telegram
+
+    db = await get_db()
+    updated = await unlink_telegram(db, int(user["id"]))
+    return {"user": auth_service._public_user(updated)}

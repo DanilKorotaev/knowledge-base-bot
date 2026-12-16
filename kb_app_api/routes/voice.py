@@ -19,13 +19,25 @@ from kb_app_api.transcription_cache import (
 from kb_app_api.user_ids import telegram_id_for_jobs
 from kb_app_api.vault_paths import resolve_agent_kb_root
 from kb_app_api.voice_errors import transcription_user_message
+from config import config
+from kb_app_api.settings_store import get_stt_default_provider
 from services.query_processing_service import QueryProcessingService
+from services.stt_resolve import coalesce_stt_preference
 from services.transcription_service import TranscriptionService
 from utils.db_helpers import get_db
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/query", tags=["voice"])
+
+
+async def _preferred_stt_for_user(user_id: int) -> str:
+    db = await get_db()
+    user_pref = await db.get_user_stt_provider(user_id)
+    server_default = await get_stt_default_provider(
+        env_fallback=getattr(config, "STT_DEFAULT_PROVIDER", "auto"),
+    )
+    return coalesce_stt_preference(user_pref, server_default=server_default)
 
 
 def _stt_meta(result: dict[str, Any]) -> dict[str, Any]:
@@ -120,8 +132,7 @@ async def transcribe_voice(
 
     data = await audio.read()
     filename = audio.filename
-    db = await get_db()
-    preferred = await db.get_user_stt_provider(int(user["id"]))
+    preferred = await _preferred_stt_for_user(int(user["id"]))
 
     async def _run() -> dict[str, Any]:
         return await _transcribe_audio_bytes(
@@ -180,8 +191,7 @@ async def voice_query(
     if len(data) > 0:
         if audio is None:
             raise APIError("validation_error", "Нужен файл audio", detail="audio")
-        db = await get_db()
-        preferred = await db.get_user_stt_provider(int(user["id"]))
+        preferred = await _preferred_stt_for_user(int(user["id"]))
         payload = await _transcribe_audio_bytes(
             data,
             audio.filename,

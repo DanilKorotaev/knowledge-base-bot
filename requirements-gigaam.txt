@@ -6,8 +6,9 @@
 # Prefer MLX on M-series (fast). Transformers path is the official HF model.
 
 # --- Apple Silicon MLX path (recommended on Mac mini) ---
-# Community package; pin loosely — verify before prod bump.
-gigaam-mlx>=0.1.0
+# Not always on PyPI; install from GitHub:
+#   pip install 'git+https://github.com/aystream/gigaam-mlx.git'
+gigaam-mlx @ git+https://github.com/aystream/gigaam-mlx.git
 
 # --- Official transformers / PyTorch path (fallback) ---
 # Heavier; use if MLX package unavailable.

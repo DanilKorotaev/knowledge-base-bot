@@ -204,13 +204,14 @@ async def switch_session_callback(callback: CallbackQuery, state: FSMContext):
         await callback.answer("❌ Эта сессия не принадлежит вам", show_alert=True)
         return
     
-    # Деактивировать текущую активную сессию
+    # Сменить только чат Telegram. Сессии приложения не завершаем.
     active_session = await db.get_active_session(user["id"])
     if active_session and active_session["id"] != session_id:
         await db.update_session(active_session["id"], status="completed")
     
     # Активировать выбранную сессию
     await db.update_session(session_id, status="active")
+    await db.set_telegram_active_session_id(user["id"], session_id)
     await state.update_data(session_id=session_id)
     
     # Показать детали сессии после переключения
@@ -265,13 +266,13 @@ async def session_details_callback(callback: CallbackQuery):
     # Получить сообщения сессии
     messages = await db.get_session_messages(session_id)
     
-    session_type_label = "С контекстом БЗ" if session["session_type"] == "query_with_kb" else "Без контекста"
-    status_label = "🟢 Активна" if is_active else f"⚪ {session['status']}"
-    
-    response = f"<b>Сессия #{session_id}</b>\n\n"
-    response += f"Статус: {status_label}\n"
-    response += f"Тип: {session_type_label}\n"
-    response += f"Сообщений: {len(messages)}\n"
+    from utils.session_helpers import session_title
+    import html
+
+    response = f"<b>{html.escape(session_title(session))}</b>\n"
+    if is_active:
+        response += "Сейчас открыта в этом чате.\n"
+    response += f"\nСообщений: {len(messages)}\n"
     response += f"Создана: {session['created_at']}\n\n"
     
     if messages:
@@ -461,8 +462,7 @@ async def sessions_page_callback(callback: CallbackQuery):
     page_sessions, active_session_id, total_count = await get_user_sessions_for_display(
         user_id=user["id"],
         page=page,
-        per_page=5,
-        limit=20
+        per_page=8,
     )
     
     if not page_sessions:
@@ -477,15 +477,13 @@ async def sessions_page_callback(callback: CallbackQuery):
         sessions=page_sessions,
         active_session_id=active_session_id,
         page=page,
-        per_page=5,
+        per_page=8,
         total_count=total_count
     )
     
-    # Получить все сессии для клавиатуры (нужны для навигации)
-    all_sessions = await db.get_user_sessions(user["id"], limit=20)
-    sessions = [s for s in all_sessions if s.get("status") != str(SessionStatus.DELETED)]
-    
-    keyboard = get_sessions_keyboard(sessions, page=page)
+    keyboard = get_sessions_keyboard(
+        page_sessions, page=page, per_page=8, total_count=total_count
+    )
     await callback.message.edit_text(response, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 
@@ -844,8 +842,7 @@ async def main_sessions_callback(callback: CallbackQuery):
     page_sessions, active_session_id, total_count = await get_user_sessions_for_display(
         user_id=user["id"],
         page=0,
-        per_page=5,
-        limit=20
+        per_page=8,
     )
     
     if not page_sessions:
@@ -861,15 +858,13 @@ async def main_sessions_callback(callback: CallbackQuery):
         sessions=page_sessions,
         active_session_id=active_session_id,
         page=0,
-        per_page=5,
+        per_page=8,
         total_count=total_count
     )
     
-    # Получить все сессии для клавиатуры (нужны для навигации)
-    all_sessions = await db.get_user_sessions(user["id"], limit=20)
-    sessions = [s for s in all_sessions if s.get("status") != str(SessionStatus.DELETED)]
-    
-    keyboard = get_sessions_keyboard(sessions, page=0)
+    keyboard = get_sessions_keyboard(
+        page_sessions, page=0, per_page=8, total_count=total_count
+    )
     await callback.message.edit_text(response, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 
@@ -1694,19 +1689,15 @@ async def admin_select_user_callback(callback: CallbackQuery, state: FSMContext)
     await callback.answer()
     
     try:
-        if action == "allow":
-            await db.allow_user(target_telegram_id)
-            await db.ensure_user(target_telegram_id)  # Создать пользователя если его нет
-            result_text = f"✅ Пользователю {target_telegram_id} разрешен доступ."
-            logger.info(f"Администратор {user_id} разрешил доступ пользователю {target_telegram_id}")
+        if action in ("allow", "set_admin"):
+            result_text = (
+                "Доступ больше не выдаётся по Telegram id.\n\n"
+                "Создайте пользователя в админке приложения и отправьте ему код: /link КОД."
+            )
         elif action == "disallow":
             await db.disallow_user(target_telegram_id)
             result_text = f"❌ Пользователю {target_telegram_id} запрещен доступ."
             logger.info(f"Администратор {user_id} запретил доступ пользователю {target_telegram_id}")
-        elif action == "set_admin":
-            await db.set_user_admin(target_telegram_id, is_admin=True)
-            result_text = f"👑 Пользователю {target_telegram_id} назначены права администратора."
-            logger.info(f"Администратор {user_id} назначил администратором пользователя {target_telegram_id}")
         elif action == "remove_admin":
             await db.set_user_admin(target_telegram_id, is_admin=False)
             result_text = f"🔻 У пользователя {target_telegram_id} убраны права администратора."

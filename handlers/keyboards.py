@@ -29,15 +29,23 @@ def get_main_menu_inline_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(text="📋 Мои сессии", callback_data="main_sessions"),
-                InlineKeyboardButton(text="📜 История", callback_data="main_history")
-            ],
-            [
-                InlineKeyboardButton(text="🔄 Синхронизация", callback_data="main_sync"),
                 InlineKeyboardButton(text="❓ Помощь", callback_data="main_help")
             ]
         ]
     )
     return keyboard
+
+
+def get_link_confirm_keyboard(code: str) -> InlineKeyboardMarkup:
+    """Да/нет перед записью telegram_id. callback_data: tg_link:yes|no:<code>."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Да, привязать", callback_data=f"tg_link:yes:{code}"),
+                InlineKeyboardButton(text="Нет", callback_data=f"tg_link:no:{code}"),
+            ]
+        ]
+    )
 
 
 def get_query_cancel_keyboard(request_id: str) -> InlineKeyboardMarkup:
@@ -65,35 +73,34 @@ def get_cancel_keyboard() -> ReplyKeyboardMarkup:
     return keyboard
 
 
-def get_sessions_keyboard(sessions: List[Dict], page: int = 0, per_page: int = 5) -> InlineKeyboardMarkup:
-    """Клавиатура для списка сессий с пагинацией - при клике на сессию показываются детали"""
+def get_sessions_keyboard(
+    page_sessions: List[Dict],
+    page: int = 0,
+    per_page: int = 8,
+    total_count: int = 0,
+) -> InlineKeyboardMarkup:
+    """Кнопки текущей страницы. Сессии уже отсортированы вызывающим кодом."""
+    from utils.session_helpers import session_title
+
     keyboard = []
-    
-    # Показать сессии для текущей страницы
-    start_idx = page * per_page
-    end_idx = start_idx + per_page
-    page_sessions = sessions[start_idx:end_idx]
-    
-    # Каждая сессия - одна кнопка, при клике показываются детали
     for session in page_sessions:
         session_id = session["id"]
-        session_type_label = "📚" if session["session_type"] == "query_with_kb" else "💬"
-        status_emoji = "🟢" if session["status"] == "active" else "⚪"
-        
+        title = session_title(session)
+        if len(title) > 64:
+            title = title[:63].rstrip() + "…"
         keyboard.append([
             InlineKeyboardButton(
-                text=f"{session_type_label} #{session_id} {status_emoji}",
+                text=title,
                 callback_data=f"session_details_{session_id}"
             )
         ])
     
-    # Кнопки навигации
     nav_buttons = []
     if page > 0:
         nav_buttons.append(
             InlineKeyboardButton(text="◀️ Назад", callback_data=f"sessions_page_{page - 1}")
         )
-    if end_idx < len(sessions):
+    if (page + 1) * per_page < total_count:
         nav_buttons.append(
             InlineKeyboardButton(text="Вперед ▶️", callback_data=f"sessions_page_{page + 1}")
         )
@@ -450,12 +457,11 @@ def format_active_session_info(active_session: Optional[Dict]) -> str:
     if not active_session:
         return ""
     
-    session_id = active_session.get("id")
-    session_type = active_session.get("session_type", "")
-    session_type_emoji = "📚" if session_type == "query_with_kb" else "💬"
-    session_type_label = "С контекстом БЗ" if session_type == "query_with_kb" else "Без контекста"
-    
-    return f"\n\n🟢 <b>Активная сессия:</b> {session_type_emoji} #{session_id}\n<i>{session_type_label}</i>"
+    from utils.session_helpers import session_title
+    import html
+
+    title = html.escape(session_title(active_session))
+    return f"\n\n<b>Сейчас в чате:</b> {title}"
 
 
 def get_main_menu_inline_keyboard_with_admin(
@@ -463,10 +469,13 @@ def get_main_menu_inline_keyboard_with_admin(
     active_session: Optional[Dict] = None
 ) -> InlineKeyboardMarkup:
     """
-    Главное меню как inline-кнопки с опциональной кнопкой админки и режимом сбора
-    
+    Главное меню как inline-кнопки и режимом сбора.
+
+    Кнопку админки не показываем: в чате она управляет старым белым списком,
+    а пользователи приложения живут в веб-админке.
+
     Args:
-        is_admin: Является ли пользователь администратором
+        is_admin: оставлен для вызовов, на состав меню не влияет
         active_session: Информация об активной сессии (если есть)
     """
     from config import config
@@ -478,10 +487,6 @@ def get_main_menu_inline_keyboard_with_admin(
         ],
         [
             InlineKeyboardButton(text="📋 Мои сессии", callback_data="main_sessions"),
-            InlineKeyboardButton(text="📜 История", callback_data="main_history")
-        ],
-        [
-            InlineKeyboardButton(text="🔄 Синхронизация", callback_data="main_sync"),
             InlineKeyboardButton(text="❓ Помощь", callback_data="main_help")
         ]
     ]
@@ -502,11 +507,6 @@ def get_main_menu_inline_keyboard_with_admin(
                 text="📝 Режим сбора сообщений",
                 callback_data="start_collect_mode"
             )
-        ])
-    
-    if is_admin:
-        keyboard.append([
-            InlineKeyboardButton(text="⚙️ Админка", callback_data="admin_menu")
         ])
     
     return InlineKeyboardMarkup(inline_keyboard=keyboard)

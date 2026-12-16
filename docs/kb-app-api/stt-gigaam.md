@@ -43,6 +43,22 @@ Restart `kb-app-api` (and bot if it shares the same STT path).
 
 ## API
 
+### Admin default (web admin)
+
+```http
+GET  /api/admin/settings
+PATCH /api/admin/settings
+{"stt_default_provider": "gigaam"}
+```
+
+Also returned: `stt` capabilities snapshot. UI: admin-web card «Транскрибация (STT)».
+
+Priority when transcribing for a user:
+
+1. user `stt_provider` if not `auto`
+2. else admin `stt_default_provider` (or env `STT_DEFAULT_PROVIDER`)
+3. resolve against availability (fallback Whisper if configured)
+
 ### Capabilities
 
 ```http
@@ -61,7 +77,7 @@ Authorization: Bearer …
 }
 ```
 
-### User preference
+### User preference (API ready; iOS UI later)
 
 ```http
 GET /api/me/settings

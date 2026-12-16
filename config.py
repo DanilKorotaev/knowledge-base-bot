@@ -27,6 +27,13 @@ class Config:
     
     # Telegram
     TELEGRAM_TOKEN: str = os.getenv("TELEGRAM_TOKEN", "")
+    TELEGRAM_BOT_USERNAME: Optional[str] = os.getenv("TELEGRAM_BOT_USERNAME")
+    TELEGRAM_OIDC_CLIENT_ID: Optional[str] = os.getenv("TELEGRAM_OIDC_CLIENT_ID")
+    TELEGRAM_OIDC_CLIENT_SECRET: Optional[str] = os.getenv("TELEGRAM_OIDC_CLIENT_SECRET")
+    TELEGRAM_OIDC_REDIRECT_URI: Optional[str] = os.getenv("TELEGRAM_OIDC_REDIRECT_URI")
+    # Custom scheme of the app this server was built for, without ://.
+    # Must match the app's URL scheme. Empty disables the native return.
+    KB_APP_OIDC_APP_SCHEME: Optional[str] = os.getenv("KB_APP_OIDC_APP_SCHEME")
     TELEGRAM_PROXY: Optional[str] = os.getenv("TELEGRAM_PROXY")  # SOCKS5/HTTP прокси для Telegram API (например socks5://host.docker.internal:1080)
     
     # Cursor CLI / OpenAI API
@@ -240,6 +247,15 @@ class Config:
     BOARDS_VAULT_SCRIPT_TIMEOUT_SEC: float = float(
         os.getenv("BOARDS_VAULT_SCRIPT_TIMEOUT_SEC", "30")
     )
+    # Host/MCP machine token: Bearer may manage /api/boards* only, as X-KB-Boards-For-User.
+    # Not a user password; rotate independently. Empty = disabled.
+    KB_BOARDS_AGENT_TOKEN: Optional[str] = (
+        os.getenv("KB_BOARDS_AGENT_TOKEN") or ""
+    ).strip() or None
+    # Default login when agent token is used and header omitted (single-tenant mini).
+    KB_BOARDS_AGENT_DEFAULT_USER: Optional[str] = (
+        os.getenv("KB_BOARDS_AGENT_DEFAULT_USER") or ""
+    ).strip() or None
 
     # Host allowlist for GET /api/remote-ui?url=… (full URL lives in Actions JSON).
     # Env REMOTE_UI_HOST_ALLOWLIST=127.0.0.1,localhost,lyrics.example.com

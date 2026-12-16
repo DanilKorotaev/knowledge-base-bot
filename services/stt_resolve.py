@@ -20,7 +20,7 @@ def whisper_available() -> bool:
     return bool(config.OPENAI_API_KEY)
 
 
-def stt_capabilities() -> dict[str, Any]:
+def stt_capabilities(*, default: Optional[str] = None) -> dict[str, Any]:
     whisper = {
         "id": "whisper",
         "available": whisper_available(),
@@ -30,17 +30,32 @@ def stt_capabilities() -> dict[str, Any]:
         whisper["reason"] = "OPENAI_API_KEY missing"
 
     gigaam = probe_gigaam()
-    default = normalize_stt_provider(
-        getattr(config, "STT_DEFAULT_PROVIDER", "auto"),
+    resolved_default = normalize_stt_provider(
+        default if default is not None else getattr(config, "STT_DEFAULT_PROVIDER", "auto"),
         default="auto",
     )
     return {
         "providers": [whisper, gigaam],
-        "default": default,
+        "default": resolved_default,
         "fallback_to_whisper": bool(
             getattr(config, "STT_GIGAAM_FALLBACK_TO_WHISPER", True)
         ),
     }
+
+
+def coalesce_stt_preference(
+    user_pref: Optional[str],
+    *,
+    server_default: Optional[str] = None,
+) -> str:
+    """User override wins; ``auto`` falls through to server/env default."""
+    user = normalize_stt_provider(user_pref or "auto", default="auto")
+    if user != "auto":
+        return user
+    return normalize_stt_provider(
+        server_default or getattr(config, "STT_DEFAULT_PROVIDER", "auto"),
+        default="auto",
+    )
 
 
 def resolve_stt_provider(
