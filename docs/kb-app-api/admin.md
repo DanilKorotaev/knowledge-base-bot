@@ -24,7 +24,7 @@ Default isolation for creates: `KB_APP_DEFAULT_CURSOR_ISOLATION` unless body ove
 
 ## Admin web
 
-If `admin-web/` is present, FastAPI mounts static UI at `/admin/` (`main.py`).
+If `admin-web/` is present, FastAPI mounts static UI at `/admin/` (`main.py`). The same page has a Yandex Disk card: client id, secret, redirect URI, and the enable switch. The secret field stays empty after save; a blank secret does not replace the stored one.
 
 Broader admin REST / web epic: [task-api-admin-rest-and-web.md](../tasks/pending/task-api-admin-rest-and-web.md).
 

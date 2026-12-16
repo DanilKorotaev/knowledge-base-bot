@@ -153,7 +153,10 @@
     const data = await res.json();
     store.access = data.access_token;
     store.refresh = data.refresh_token;
-    if (await loadMe()) await loadUsers();
+    if (await loadMe()) {
+      await loadUsers();
+      await loadYandexDisk();
+    }
   });
 
   document.getElementById("btn-logout").addEventListener("click", async () => {
@@ -185,8 +188,64 @@
     if (res.ok) await loadUsers();
   });
 
+  function suggestedYandexRedirect() {
+    return `${location.origin}/api/storage/bindings/yandex/oauth/callback`;
+  }
+
+  async function loadYandexDisk() {
+    const status = document.getElementById("yd-status");
+    const res = await api("/api/admin/storage/providers/yandex_disk");
+    if (!res.ok) {
+      status.textContent = `Не удалось прочитать настройки (${res.status})`;
+      return;
+    }
+    const data = await res.json();
+    document.getElementById("yd-enabled").checked = Boolean(data.enabled);
+    document.getElementById("yd-client-id").value = data.client_id || "";
+    document.getElementById("yd-redirect").value = data.redirect_uri || suggestedYandexRedirect();
+    const secret = document.getElementById("yd-client-secret");
+    secret.value = "";
+    secret.placeholder = data.client_secret_set
+      ? "сохранён — введите новый, чтобы заменить"
+      : "client secret";
+    status.textContent = data.enabled
+      ? "Яндекс.Диск включён."
+      : "Яндекс.Диск выключен.";
+  }
+
+  document.getElementById("btn-yd-save").addEventListener("click", async () => {
+    const status = document.getElementById("yd-status");
+    const secretInput = document.getElementById("yd-client-secret");
+    const body = {
+      enabled: document.getElementById("yd-enabled").checked,
+      client_id: document.getElementById("yd-client-id").value.trim(),
+      redirect_uri: document.getElementById("yd-redirect").value.trim(),
+    };
+    const secret = secretInput.value.trim();
+    if (secret) body.client_secret = secret;
+    status.textContent = "Сохраняю…";
+    const res = await api("/api/admin/storage/providers/yandex_disk", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    });
+    secretInput.value = "";
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      status.textContent = (data.error && data.error.message) || `Ошибка ${res.status}`;
+      return;
+    }
+    secretInput.placeholder = data.client_secret_set
+      ? "сохранён — введите новый, чтобы заменить"
+      : "client secret";
+    status.textContent = data.enabled
+      ? "Сохранено. Яндекс.Диск включён."
+      : "Сохранено. Яндекс.Диск выключен.";
+  });
+
   (async () => {
-    if (store.access && (await loadMe())) await loadUsers();
-    else showLogin();
+    if (store.access && (await loadMe())) {
+      await loadUsers();
+      await loadYandexDisk();
+    } else showLogin();
   })();
 })();
