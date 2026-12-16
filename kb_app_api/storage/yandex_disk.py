@@ -1,0 +1,225 @@
+"""Yandex Disk REST client used by the storage adapter.
+
+Paths in this module are Disk paths like ``/KnowledgeBase``, without the
+``disk:`` prefix the API returns.
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from kb_app_api.errors import APIError
+from kb_app_api.storage import yandex_http
+from kb_app_api.storage.binding_store import set_binding_status
+from kb_app_api.storage.yandex_oauth import YandexAuthError, access_token_for, refresh_binding
+
+logger = logging.getLogger(__name__)
+
+API = "https://cloud-api.yandex.net/v1/disk"
+SYNC_FILE_LIMIT = 30
+SYNC_MAX_BYTES = 8 * 1024 * 1024
+
+
+def normalize_disk_path(path: str) -> str:
+    raw = (path or "/").strip()
+    if raw.startswith("disk:"):
+        raw = raw[5:]
+    if not raw.startswith("/"):
+        raw = "/" + raw
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        raise APIError("validation_error", "Некорректный путь на Диске")
+    return "/" + "/".join(parts) if parts else "/"
+
+
+def _display_path(path: str) -> str:
+    value = path or "/"
+    if value.startswith("disk:"):
+        value = value[5:]
+    return value or "/"
+
+
+class YandexDiskError(RuntimeError):
+    def __init__(self, status: int, error: str = ""):
+        super().__init__(error or f"yandex disk {status}")
+        self.status = status
+        self.error = error
+
+
+async def _request(
+    binding: dict[str, Any],
+    method: str,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    content: bytes | None = None,
+    auth: bool = True,
+) -> Any:
+    token = await access_token_for(binding) if auth else ""
+
+    async def _once(current: str) -> Any:
+        headers = {"Authorization": f"OAuth {current}"} if current else {}
+        response = await yandex_http.request(
+            method,
+            url,
+            params=params,
+            content=content,
+            headers=headers,
+        )
+        if response.status_code == 401 and auth:
+            raise YandexAuthError(401, "unauthorized")
+        if response.status_code >= 400:
+            error = ""
+            try:
+                payload = response.json()
+                if isinstance(payload, dict):
+                    error = str(payload.get("error") or "")
+            except Exception:
+                error = ""
+            raise YandexDiskError(response.status_code, error)
+        if response.status_code == 204 or not response.content:
+            return {}
+        try:
+            return response.json()
+        except Exception:
+            return {"raw": response.content}
+
+    try:
+        return await _once(token)
+    except YandexAuthError:
+        refreshed = await refresh_binding(binding)
+        try:
+            return await _once(str(refreshed["access_token"]))
+        except YandexAuthError as exc:
+            await set_binding_status(int(binding["user_id"]), int(binding["id"]), "needs_reauth")
+            binding["status"] = "needs_reauth"
+            raise APIError(
+                "yandex_reauth",
+                "Нужно заново разрешить доступ к Яндекс.Диску",
+                status_code=401,
+            ) from exc
+
+
+async def list_dir(binding: dict[str, Any], path: str = "/") -> list[dict[str, Any]]:
+    disk_path = normalize_disk_path(path)
+    payload = await _request(
+        binding,
+        "GET",
+        f"{API}/resources",
+        params={"path": disk_path, "limit": 200},
+    )
+    embedded = payload.get("_embedded") if isinstance(payload, dict) else None
+    items = embedded.get("items") if isinstance(embedded, dict) else []
+    result: list[dict[str, Any]] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        result.append(
+            {
+                "name": item.get("name") or "",
+                "path": _display_path(str(item.get("path") or "")),
+                "type": "dir" if item.get("type") == "dir" else "file",
+                "size": int(item.get("size") or 0),
+            }
+        )
+    return result
+
+
+async def list_folders(binding: dict[str, Any], path: str = "/") -> list[dict[str, str]]:
+    return [
+        {"name": item["name"], "path": item["path"]}
+        for item in await list_dir(binding, path)
+        if item["type"] == "dir"
+    ]
+
+
+async def upload_bytes(binding: dict[str, Any], remote_path: str, content: bytes) -> None:
+    disk_path = normalize_disk_path(remote_path)
+    slot = await _request(
+        binding,
+        "GET",
+        f"{API}/resources/upload",
+        params={"path": disk_path, "overwrite": "true"},
+    )
+    href = slot.get("href") if isinstance(slot, dict) else ""
+    if not href:
+        raise YandexDiskError(502, "no_upload_href")
+    await _request(binding, "PUT", str(href), content=content, auth=False)
+
+
+async def download_bytes(binding: dict[str, Any], remote_path: str) -> bytes:
+    disk_path = normalize_disk_path(remote_path)
+    slot = await _request(
+        binding,
+        "GET",
+        f"{API}/resources/download",
+        params={"path": disk_path},
+    )
+    href = slot.get("href") if isinstance(slot, dict) else ""
+    if not href:
+        raise YandexDiskError(502, "no_download_href")
+    response = await yandex_http.request("GET", str(href))
+    if response.status_code >= 400:
+        raise YandexDiskError(response.status_code, "download_failed")
+    return response.content
+
+
+async def delete_path(binding: dict[str, Any], remote_path: str) -> None:
+    disk_path = normalize_disk_path(remote_path)
+    await _request(
+        binding,
+        "DELETE",
+        f"{API}/resources",
+        params={"path": disk_path, "permanently": "true"},
+    )
+
+
+async def move_path(binding: dict[str, Any], src: str, dst: str) -> None:
+    await _request(
+        binding,
+        "POST",
+        f"{API}/resources/move",
+        params={
+            "from": normalize_disk_path(src),
+            "path": normalize_disk_path(dst),
+            "overwrite": "true",
+        },
+    )
+
+
+async def sync_folder(binding: dict[str, Any], local_dir: Path) -> dict[str, Any]:
+    """Download files sitting directly in the chosen folder. Subfolders stay put."""
+    meta = binding.get("meta") if isinstance(binding.get("meta"), dict) else {}
+    if not meta.get("folder_chosen"):
+        raise APIError("folder_required", "Сначала выберите папку на Яндекс.Диске")
+    remote_root = normalize_disk_path(str(binding.get("remote_root") or "/"))
+    if remote_root == "/":
+        raise APIError("folder_required", "Выберите папку базы, а не весь Диск")
+    local_dir.mkdir(parents=True, exist_ok=True)
+    items = await list_dir(binding, remote_root)
+    downloaded = 0
+    skipped = 0
+    for item in items:
+        if item["type"] != "file":
+            continue
+        name = Path(str(item["name"])).name
+        if not name or name in {".", ".."}:
+            skipped += 1
+            continue
+        if int(item.get("size") or 0) > SYNC_MAX_BYTES or downloaded >= SYNC_FILE_LIMIT:
+            skipped += 1
+            continue
+        payload = await download_bytes(binding, item["path"])
+        if len(payload) > SYNC_MAX_BYTES:
+            skipped += 1
+            continue
+        (local_dir / name).write_bytes(payload)
+        downloaded += 1
+    logger.info(
+        "yandex sync binding_id=%s downloaded=%s skipped=%s",
+        binding.get("id"),
+        downloaded,
+        skipped,
+    )
+    return {"downloaded": downloaded, "skipped": skipped}

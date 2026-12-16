@@ -9,10 +9,12 @@ import logging
 from pathlib import Path
 from typing import Any, Protocol
 
+from kb_app_api.storage.binding_store import PROVIDER_YANDEX_DISK
 from kb_app_api.storage.bindings import (
     PROVIDER_NEXTCLOUD,
     user_with_binding,
 )
+from kb_app_api.storage import yandex_disk as yandex_api
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +116,70 @@ class NextcloudAdapter:
         return await self.service.list_child_directories(path)
 
 
-def adapter_for_binding(user: dict[str, Any], binding: dict[str, Any]) -> NextcloudAdapter:
+class YandexDiskAdapter:
+    """REST adapter. Tokens stay on the binding; this object does not keep a copy."""
+
+    provider = PROVIDER_YANDEX_DISK
+
+    def __init__(self, user: dict[str, Any], binding: dict[str, Any]):
+        self.user = user
+        self.binding = binding
+
+    @property
+    def enabled(self) -> bool:
+        return self.binding.get("status") == "active" and bool(self.binding.get("credentials_enc"))
+
+    def capabilities(self) -> dict[str, bool]:
+        return {
+            "list_dir": True,
+            "download": True,
+            "upload": True,
+            "delete": True,
+            "move": True,
+            "folder_picker": True,
+        }
+
+    async def list_dir(self, path: str = "") -> list[dict[str, Any]]:
+        if not self.enabled:
+            return []
+        return await yandex_api.list_dir(self.binding, path or "/")
+
+    async def download(self, remote_path: str, local_path: Path) -> bool:
+        if not self.enabled:
+            return False
+        local_path.write_bytes(await yandex_api.download_bytes(self.binding, remote_path))
+        return True
+
+    async def upload(self, local_path: Path, remote_path: str) -> bool:
+        if not self.enabled:
+            return False
+        await yandex_api.upload_bytes(self.binding, remote_path, local_path.read_bytes())
+        return True
+
+    async def delete(self, remote_path: str) -> bool:
+        if not self.enabled:
+            return False
+        await yandex_api.delete_path(self.binding, remote_path)
+        return True
+
+    async def move(self, src: str, dst: str) -> bool:
+        if not self.enabled:
+            return False
+        await yandex_api.move_path(self.binding, src, dst)
+        return True
+
+    async def folder_picker(self, path: str = "") -> list[dict[str, Any]]:
+        if not self.enabled:
+            return []
+        return await yandex_api.list_folders(self.binding, path or "/")
+
+
+def adapter_for_binding(
+    user: dict[str, Any], binding: dict[str, Any]
+) -> NextcloudAdapter | YandexDiskAdapter:
     provider = (binding.get("provider") or "").strip()
-    if provider != PROVIDER_NEXTCLOUD:
-        raise ValueError(f"unsupported storage provider: {provider or 'empty'}")
-    return NextcloudAdapter.from_user(user, binding)
+    if provider == PROVIDER_NEXTCLOUD:
+        return NextcloudAdapter.from_user(user, binding)
+    if provider == PROVIDER_YANDEX_DISK:
+        return YandexDiskAdapter(user, binding)
+    raise ValueError(f"unsupported storage provider: {provider or 'empty'}")

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Яндекс.Диск — База знаний</title>
+  <link rel="stylesheet" href="/admin/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <section id="login-view" class="panel">
+      <h1>Привязать Яндекс.Диск</h1>
+      <p class="muted">Вход в базу знаний. Это проверка на вебе, кнопка в iOS будет позже.</p>
+      <label>Login <input id="login" autocomplete="username" /></label>
+      <label>Password <input id="password" type="password" autocomplete="current-password" /></label>
+      <button id="btn-login" type="button">Войти</button>
+      <p id="login-error" class="error" hidden></p>
+    </section>
+
+    <section id="main-view" class="panel" hidden>
+      <header class="row">
+        <h1>Яндекс.Диск</h1>
+        <div class="row gap">
+          <span id="whoami" class="muted"></span>
+          <button id="btn-logout" type="button" class="ghost">Выйти</button>
+        </div>
+      </header>
+      <p id="notice" class="muted"></p>
+      <button id="btn-connect" type="button" hidden>Привязать Яндекс.Диск</button>
+      <div id="picker" class="card" hidden>
+        <h2>Папка базы</h2>
+        <p id="current-path" class="muted"></p>
+        <div class="row gap">
+          <button id="btn-up" type="button" class="ghost">Вверх</button>
+          <button id="btn-choose" type="button">Эта папка</button>
+          <button id="btn-sync" type="button" class="ghost">Скачать файлы из папки</button>
+        </div>
+        <div id="folders"></div>
+        <p id="sync-status" class="muted"></p>
+      </div>
+    </section>
+  </div>
+  <script src="app.js?v=20261216-connect"></script>
+</body>
+</html>

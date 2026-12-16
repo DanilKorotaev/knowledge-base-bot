@@ -1,20 +1,33 @@
 """Storage bindings, instance providers, and admin OAuth settings."""
 from __future__ import annotations
 
+import logging
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from config import config
 from kb_app_api.deps import get_api_user, require_admin
 from kb_app_api.errors import APIError
+from kb_app_api.storage.binding_store import (
+    PROVIDER_YANDEX_DISK,
+    get_binding_for_user,
+    set_binding_folder,
+)
 from kb_app_api.storage.bindings import public_binding
 from kb_app_api.storage.provider_settings import (
     load_yandex_disk_settings,
     save_yandex_disk_settings,
 )
+from kb_app_api.storage.yandex_disk import list_folders, normalize_disk_path, sync_folder
+from kb_app_api.storage.yandex_oauth import YandexAuthError, complete_oauth, start_oauth
+from kb_app_api.vault_paths import absolute_vault_root
 from utils.db_helpers import get_db
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/storage", tags=["storage"])
 admin_router = APIRouter(prefix="/admin/storage", tags=["admin-storage"])
@@ -25,6 +38,15 @@ class YandexDiskSettingsBody(BaseModel):
     client_id: str = ""
     redirect_uri: str = ""
     client_secret: str | None = Field(default=None, max_length=256)
+
+
+class YandexCallbackBody(BaseModel):
+    code: str = Field(min_length=1, max_length=2048)
+    state: str = Field(min_length=8, max_length=256)
+
+
+class PatchBindingBody(BaseModel):
+    remote_root: str = Field(min_length=1, max_length=1024)
 
 
 async def instance_storage_providers() -> dict[str, dict[str, bool]]:
@@ -55,21 +77,97 @@ async def list_storage_providers(
 
 @router.post("/bindings/yandex/oauth/start")
 async def yandex_oauth_start(
-    _user: Annotated[dict[str, Any], Depends(get_api_user)],
+    user: Annotated[dict[str, Any], Depends(get_api_user)],
+) -> dict[str, str]:
+    return await start_oauth(int(user["id"]))
+
+
+@router.get("/bindings/yandex/oauth/callback")
+async def yandex_oauth_callback_browser(code: str = "", state: str = "", error: str = "") -> RedirectResponse:
+    """Yandex sends the browser here. The registered redirect is this URL."""
+    if error or not code or not state:
+        return RedirectResponse(url="/connect/?yandex=denied", status_code=302)
+    try:
+        await complete_oauth(code, state)
+    except (APIError, YandexAuthError):
+        logger.info("yandex oauth browser callback failed")
+        return RedirectResponse(url="/connect/?yandex=error", status_code=302)
+    return RedirectResponse(url="/connect/?yandex=connected", status_code=302)
+
+
+@router.post("/bindings/yandex/oauth/callback")
+async def yandex_oauth_callback(
+    body: YandexCallbackBody,
+    user: Annotated[dict[str, Any], Depends(get_api_user)],
 ) -> dict[str, Any]:
-    """Gate for the later OAuth flow. Connect itself is not implemented here."""
-    settings = await load_yandex_disk_settings()
-    if not settings.ready():
+    try:
+        binding = await complete_oauth(body.code, body.state, expected_user_id=int(user["id"]))
+    except YandexAuthError as exc:
+        raise APIError("yandex_oauth_failed", "Яндекс не выдал доступ", status_code=400) from exc
+    return {"binding": public_binding(binding)}
+
+
+async def _yandex_binding(user_id: int, binding_id: int) -> dict[str, Any]:
+    binding = await get_binding_for_user(user_id, binding_id)
+    if not binding or binding.get("provider") != PROVIDER_YANDEX_DISK:
+        raise APIError("not_found", "Подключение Яндекс.Диска не найдено", status_code=404)
+    if binding.get("status") == "needs_reauth":
         raise APIError(
-            "yandex_disk_disabled",
-            "Яндекс.Диск на этом сервере не настроен",
-            status_code=503,
+            "yandex_reauth",
+            "Нужно заново разрешить доступ к Яндекс.Диску",
+            status_code=401,
         )
-    raise APIError(
-        "not_implemented",
-        "Подключение Яндекс.Диска ещё не включено",
-        status_code=501,
-    )
+    return binding
+
+
+@router.get("/bindings/{binding_id}/folders")
+async def yandex_folders(
+    binding_id: int,
+    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    path: str = "/",
+) -> dict[str, Any]:
+    binding = await _yandex_binding(int(user["id"]), binding_id)
+    try:
+        folders = await list_folders(binding, path)
+    except APIError:
+        raise
+    except Exception as exc:
+        logger.info("yandex folder list failed binding_id=%s", binding_id)
+        raise APIError("yandex_disk_error", "Не удалось прочитать папки на Диске", status_code=502) from exc
+    return {"path": normalize_disk_path(path), "folders": folders}
+
+
+@router.patch("/bindings/{binding_id}")
+async def patch_binding(
+    binding_id: int,
+    body: PatchBindingBody,
+    user: Annotated[dict[str, Any], Depends(get_api_user)],
+) -> dict[str, Any]:
+    await _yandex_binding(int(user["id"]), binding_id)
+    remote_root = normalize_disk_path(body.remote_root)
+    updated = await set_binding_folder(int(user["id"]), binding_id, remote_root)
+    if not updated:
+        raise APIError("not_found", "Подключение Яндекс.Диска не найдено", status_code=404)
+    return {"binding": public_binding(updated)}
+
+
+@router.post("/bindings/{binding_id}/sync")
+async def sync_binding(
+    binding_id: int,
+    user: Annotated[dict[str, Any], Depends(get_api_user)],
+) -> dict[str, Any]:
+    binding = await _yandex_binding(int(user["id"]), binding_id)
+    vault = Path(str(user.get("vault_root_absolute") or absolute_vault_root(user)))
+    local_dir = vault / "workspaces" / "yandex-disk"
+    try:
+        result = await sync_folder(binding, local_dir)
+    except APIError:
+        raise
+    except Exception as exc:
+        logger.info("yandex sync failed binding_id=%s", binding_id)
+        raise APIError("yandex_disk_error", "Не удалось скачать папку с Диска", status_code=502) from exc
+    result["local_subdir"] = "workspaces/yandex-disk"
+    return result
 
 
 @admin_router.get("/providers/yandex_disk")

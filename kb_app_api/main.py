@@ -143,6 +143,19 @@ if _ADMIN_WEB.is_dir():
         name="admin-web",
     )
 
+_CONNECT_WEB = _ROOT / "connect-web"
+if _CONNECT_WEB.is_dir():
+
+    @app.get("/connect")
+    async def connect_redirect() -> RedirectResponse:
+        return RedirectResponse(url="/connect/", status_code=307)
+
+    app.mount(
+        "/connect",
+        StaticFiles(directory=str(_CONNECT_WEB), html=True),
+        name="connect-web",
+    )
+
 
 if __name__ == "__main__":
     import os

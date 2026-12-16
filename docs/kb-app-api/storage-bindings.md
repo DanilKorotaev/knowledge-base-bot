@@ -75,10 +75,16 @@ Auth: admin JWT.
 
 Turning the provider on requires client id, secret, and an https redirect (http is only accepted for localhost).
 
-`POST /api/storage/bindings/yandex/oauth/start` returns `503 yandex_disk_disabled` while that switch is off. The connect flow itself is the next phase.
+`POST /api/storage/bindings/yandex/oauth/start` returns `503 yandex_disk_disabled` while that switch is off. When it is on, the response is `{ "authorize_url", "state" }`. Yandex redirects the browser to `GET /api/storage/bindings/yandex/oauth/callback`, which stores the encrypted tokens and sends the user to `/connect/`. `POST` on the same path is the same exchange for a client that already has the code. Tokens are not in either response.
+
+`GET /api/storage/bindings/{id}/folders?path=` lists child folders. `PATCH` sets `remote_root`. `POST …/sync` downloads files that sit directly in that folder into `workspaces/yandex-disk/` (at most 30 files, 8 MB each). The whole disk is not copied.
+
+The test page is [https://kbapp.staging.coredan.ru/connect/](https://kbapp.staging.coredan.ru/connect/). iOS uses the same API later.
 
 ## Tests
 
 `kb_app_api/tests/test_storage_bindings.py` — migration backfill, sync via the adapter, no secrets in JSON.
 
 `kb_app_api/tests/test_storage_provider_settings.py` — Yandex stays off until admin settings exist; the secret is masked and is not logged.
+
+`kb_app_api/tests/test_yandex_oauth.py` — code exchange, folder choice, and a capped download, with the Disk API mocked.

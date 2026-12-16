@@ -162,8 +162,9 @@ class TestYandexDiskProviderSettings(unittest.TestCase):
             "/api/storage/bindings/yandex/oauth/start",
             headers=self.user,
         )
-        self.assertEqual(start.status_code, 501, start.text)
-        self.assertEqual(start.json()["error"]["code"], "not_implemented")
+        self.assertEqual(start.status_code, 200, start.text)
+        self.assertIn("https://oauth.yandex.ru/authorize?", start.json()["authorize_url"])
+        self.assertNotIn(_SECRET, start.text)
 
     def test_cannot_enable_a_fresh_provider_without_a_secret(self) -> None:
         import asyncio

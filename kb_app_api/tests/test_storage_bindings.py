@@ -224,13 +224,13 @@ class TestStorageBindings(unittest.TestCase):
         service.list_files.assert_called_once_with("notes", recursive=False)
         service.upload_file.assert_called_once()
 
-    def test_adapter_does_not_talk_to_yandex_yet(self) -> None:
-        root = _ROOT / "kb_app_api" / "storage"
-        text = "\n".join(
-            (root / name).read_text(encoding="utf-8")
-            for name in ("adapter.py", "bindings.py")
-        )
-        self.assertNotIn("yandex", text.lower())
+    def test_adapter_dispatches_yandex_disk(self) -> None:
+        from kb_app_api.storage.adapter import YandexDiskAdapter, adapter_for_binding
+
+        binding = {"provider": "yandex_disk", "status": "disabled", "credentials_enc": ""}
+        adapter = adapter_for_binding({"id": 1, "login": "alice"}, binding)
+        self.assertIsInstance(adapter, YandexDiskAdapter)
+        self.assertFalse(adapter.enabled)
 
 
 def _async(value):
