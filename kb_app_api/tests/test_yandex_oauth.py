@@ -178,6 +178,12 @@ class TestYandexOAuth(unittest.TestCase):
         self.assertEqual(folders.json()["folders"], [{"name": "Notes", "path": "/Notes"}])
         self.assertNotIn(_TOKEN, folders.text)
 
+        rejected = self.client.patch(
+            f"/api/storage/bindings/{binding['id']}",
+            headers=self.user,
+            json={"remote_root": "/"},
+        )
+        self.assertEqual(rejected.status_code, 400, rejected.text)
         chosen = self.client.patch(
             f"/api/storage/bindings/{binding['id']}",
             headers=self.user,

@@ -1126,10 +1126,12 @@ function YandexDisk() {
         else if (flag === "denied") setNotice("Яндекс не дал доступ. Можно попробовать ещё раз.");
         else if (flag === "error") setNotice("Не удалось закончить подключение. Начните ещё раз.");
         else if (row?.status === "needs_reauth") setNotice("Нужно заново разрешить доступ.");
-        else if (row?.status === "active") setNotice(row.meta?.folder_chosen ? `Папка: ${row.remote_root}` : "Диск подключён. Выберите папку.");
+        else if (row?.status === "active" && row.meta?.folder_chosen && row.remote_root && row.remote_root !== "/") setNotice(`Папка: ${row.remote_root}`);
+        else if (row?.status === "active" && row.meta?.folder_chosen) setNotice("Весь Диск выбрать нельзя. Откройте папку и нажмите «Эта папка».");
+        else if (row?.status === "active") setNotice("Диск подключён. Откройте папку и нажмите «Эта папка».");
         else setNotice("Диск ещё не подключён.");
         if (row?.status === "active" && row.has_credentials) {
-          const start = row.meta?.folder_chosen && row.remote_root ? row.remote_root : "/";
+          const start = row.meta?.folder_chosen && row.remote_root && row.remote_root !== "/" ? row.remote_root : "/";
           setPath(start);
           const data = await api(`/api/storage/bindings/${row.id}/folders?path=${encodeURIComponent(start)}`);
           if (!cancel) setFolders(data.folders || []);
@@ -1211,7 +1213,8 @@ function YandexDisk() {
             ))}
             {!folders.length && <p className="muted">Вложенных папок нет.</p>}
           </div>
-          <button type="button" className="primary" onClick={chooseFolder}>Эта папка</button>
+          {path !== "/" && <button type="button" className="primary" onClick={chooseFolder}>Эта папка</button>}
+          {path === "/" && <p className="muted">Откройте папку. Корень Диска целиком не подключается.</p>}
           <button type="button" className="ghost" onClick={syncFolder}>Скачать файлы из папки</button>
           {detail && <p className="muted">{detail}</p>}
         </>

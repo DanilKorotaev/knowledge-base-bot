@@ -64,6 +64,7 @@
       return;
     }
     document.getElementById("current-path").textContent = data.path || path;
+    document.getElementById("btn-choose").hidden = (data.path || path) === "/";
     const folders = data.folders || [];
     if (!folders.length) {
       const empty = document.createElement("p");
@@ -157,6 +158,10 @@
   });
 
   document.getElementById("btn-choose").addEventListener("click", async () => {
+    if (path === "/") {
+      document.getElementById("sync-status").textContent = "Откройте папку. Корень Диска целиком не подключается.";
+      return;
+    }
     const res = await api(`/api/storage/bindings/${binding.id}`, {
       method: "PATCH",
       body: JSON.stringify({ remote_root: path }),
