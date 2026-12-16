@@ -161,7 +161,10 @@ class TestStorageBindings(unittest.TestCase):
 
         providers = self.client.get("/api/storage/providers", headers=headers)
         self.assertEqual(providers.status_code, 200)
-        self.assertEqual(providers.json(), {"nextcloud": {"enabled": True}})
+        self.assertEqual(
+            providers.json(),
+            {"nextcloud": {"enabled": True}, "yandex_disk": {"enabled": False}},
+        )
 
     def test_for_user_syncs_through_adapter_binding(self) -> None:
         from kb_app_api.nc_token_crypto import encrypt_nc_token
@@ -221,9 +224,12 @@ class TestStorageBindings(unittest.TestCase):
         service.list_files.assert_called_once_with("notes", recursive=False)
         service.upload_file.assert_called_once()
 
-    def test_new_storage_modules_do_not_special_case_other_providers(self) -> None:
+    def test_adapter_does_not_talk_to_yandex_yet(self) -> None:
         root = _ROOT / "kb_app_api" / "storage"
-        text = "\n".join(p.read_text(encoding="utf-8") for p in root.glob("*.py"))
+        text = "\n".join(
+            (root / name).read_text(encoding="utf-8")
+            for name in ("adapter.py", "bindings.py")
+        )
         self.assertNotIn("yandex", text.lower())
 
 

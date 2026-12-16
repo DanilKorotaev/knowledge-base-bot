@@ -18,6 +18,10 @@ Public user fields include `cursor_isolation`, `vault_root_relative`, role, etc.
 
 Default isolation for creates: `KB_APP_DEFAULT_CURSOR_ISOLATION` unless body overrides (`strict` \| `host`).
 
+## Storage provider: Yandex Disk
+
+`GET` / `PUT /api/admin/storage/providers/yandex_disk` stores the instance OAuth client. The secret is encrypted at rest and is not returned. Users only see `yandex_disk.enabled` on `GET /api/storage/providers`. Details: [storage-bindings.md](storage-bindings.md).
+
 ## Admin web
 
 If `admin-web/` is present, FastAPI mounts static UI at `/admin/` (`main.py`).

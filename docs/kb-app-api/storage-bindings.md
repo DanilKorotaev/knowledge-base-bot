@@ -47,11 +47,38 @@ Auth: Bearer access token.
 `GET /api/storage/providers`
 
 ```json
-{"nextcloud": {"enabled": true}}
+{"nextcloud": {"enabled": true}, "yandex_disk": {"enabled": false}}
 ```
 
-`enabled` is true when `NEXTCLOUD_URL` is set on the instance. It does not mean this user has finished connecting.
+`nextcloud.enabled` is true when `NEXTCLOUD_URL` is set on the instance. It does not mean this user has finished connecting.
+
+`yandex_disk.enabled` is false until an admin stores the OAuth client and turns the provider on. The user payload has no client id and no secret.
+
+## Admin: Yandex Disk OAuth
+
+Auth: admin JWT.
+
+`GET /api/admin/storage/providers/yandex_disk`
+
+`PUT /api/admin/storage/providers/yandex_disk`
+
+```json
+{
+  "enabled": true,
+  "client_id": "…",
+  "client_secret": "…",
+  "redirect_uri": "https://kbapp.staging.coredan.ru/api/storage/bindings/yandex/oauth/callback"
+}
+```
+
+`client_secret` is optional on a later PUT: omit it to keep the stored secret. The secret is Fernet-encrypted in `app_settings` (`storage.yandex_disk`) with the same key as Nextcloud app passwords. GET returns `client_secret_set`, never the secret or the ciphertext.
+
+Turning the provider on requires client id, secret, and an https redirect (http is only accepted for localhost).
+
+`POST /api/storage/bindings/yandex/oauth/start` returns `503 yandex_disk_disabled` while that switch is off. The connect flow itself is the next phase.
 
 ## Tests
 
 `kb_app_api/tests/test_storage_bindings.py` — migration backfill, sync via the adapter, no secrets in JSON.
+
+`kb_app_api/tests/test_storage_provider_settings.py` — Yandex stays off until admin settings exist; the secret is masked and is not logged.

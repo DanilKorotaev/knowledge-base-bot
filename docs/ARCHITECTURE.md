@@ -57,7 +57,7 @@
 
 ## Storage bindings
 
-Nextcloud is one row in `user_storage_bindings` (`provider=nextcloud`), not a special case baked only into `users`. `kb_folder` and `nc_app_password_enc` stay as a cache of that row until vaults move under `workspaces/`. `local_subdir` is empty in that layout: sync still mirrors the vault root. `GET /api/storage/bindings` never returns credentials. Contract: [kb-app-api/storage-bindings.md](kb-app-api/storage-bindings.md).
+Nextcloud is one row in `user_storage_bindings` (`provider=nextcloud`), not a special case baked only into `users`. `kb_folder` and `nc_app_password_enc` stay as a cache of that row until vaults move under `workspaces/`. `local_subdir` is empty in that layout: sync still mirrors the vault root. `GET /api/storage/bindings` never returns credentials. Yandex Disk is off until `PUT /api/admin/storage/providers/yandex_disk` stores an encrypted OAuth client. Contract: [kb-app-api/storage-bindings.md](kb-app-api/storage-bindings.md).
 
 ## Runtime: где крутится API
 
