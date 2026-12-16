@@ -3,7 +3,9 @@
 # Host Mac installs stay in requirements-gigaam.txt.
 torch>=2.2.0
 torchaudio>=2.2.0
-transformers>=4.45.0
+# transformers 5 always constructs remote code on the meta device and ignores
+# low_cpu_mem_usage. GigaAM's modeling file cannot be built that way.
+transformers>=4.46.0,<5
 sentencepiece>=0.2.0
 hydra-core>=1.3.0
 omegaconf>=2.3.0

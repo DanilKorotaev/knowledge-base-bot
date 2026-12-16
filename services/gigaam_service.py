@@ -92,16 +92,21 @@ class _GigaAMRuntime:
             revision,
             model_dir or "(hub)",
         )
+        # GigaAM's FeatureExtractor builds real CPU tensors in __init__.
+        # transformers 4.x puts the model on the meta device when accelerate
+        # is installed (pyannote pulls it in). Stay on transformers<5, where
+        # this flag still disables that path.
+        load_kwargs = {
+            "trust_remote_code": True,
+            "low_cpu_mem_usage": False,
+        }
         if model_dir:
-            self._model = AutoModel.from_pretrained(
-                model_dir,
-                trust_remote_code=True,
-            )
+            self._model = AutoModel.from_pretrained(model_dir, **load_kwargs)
         else:
             self._model = AutoModel.from_pretrained(
                 model_id,
                 revision=revision,
-                trust_remote_code=True,
+                **load_kwargs,
             )
 
     def transcribe_wav(self, wav_path: str) -> str:
