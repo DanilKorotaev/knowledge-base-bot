@@ -303,7 +303,10 @@ async def _download_tree(
             ):
                 state["skipped"] += 1
                 continue
-            await download_to_path(binding, str(item.get("path") or ""), folder / name)
+            dest = folder / name
+            if dest.is_file() and dest.stat().st_size == size:
+                continue
+            await download_to_path(binding, str(item.get("path") or ""), dest)
             state["downloaded"] += 1
 
 
