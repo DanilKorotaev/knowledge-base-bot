@@ -208,5 +208,5 @@ class TestYandexOAuth(unittest.TestCase):
             follow_redirects=False,
         )
         self.assertEqual(response.status_code, 302, response.text)
-        self.assertEqual(response.headers["location"], "/connect/?yandex=connected")
+        self.assertEqual(response.headers["location"], "/app/?yandex=connected")
         self.assertNotIn("auth-code", response.headers["location"])

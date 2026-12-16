@@ -86,13 +86,13 @@ async def yandex_oauth_start(
 async def yandex_oauth_callback_browser(code: str = "", state: str = "", error: str = "") -> RedirectResponse:
     """Yandex sends the browser here. The registered redirect is this URL."""
     if error or not code or not state:
-        return RedirectResponse(url="/connect/?yandex=denied", status_code=302)
+        return RedirectResponse(url="/app/?yandex=denied", status_code=302)
     try:
         await complete_oauth(code, state)
     except (APIError, YandexAuthError):
         logger.info("yandex oauth browser callback failed")
-        return RedirectResponse(url="/connect/?yandex=error", status_code=302)
-    return RedirectResponse(url="/connect/?yandex=connected", status_code=302)
+        return RedirectResponse(url="/app/?yandex=error", status_code=302)
+    return RedirectResponse(url="/app/?yandex=connected", status_code=302)
 
 
 @router.post("/bindings/yandex/oauth/callback")

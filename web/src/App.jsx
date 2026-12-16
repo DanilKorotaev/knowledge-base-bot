@@ -25,7 +25,7 @@ export default function App() {
   const [session, setSession] = useState(loadAuth());
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState("");
-  const [tab, setTab] = useState("chats");
+  const [tab, setTab] = useState(() => (new URLSearchParams(window.location.search).get("yandex") ? "settings" : "chats"));
   const [openChat, setOpenChat] = useState(null);
   const wide = useWide();
 
@@ -1072,6 +1072,7 @@ function Settings({ session, onLogout, onUser }) {
       </div>
       <p><strong>{user.login}</strong></p>
       <p className="muted">Роль: {user.role || "user"}</p>
+      <YandexDisk />
       <p>Telegram: {user.telegram_linked ? `привязан${user.telegram_username ? ` (@${user.telegram_username})` : ""}` : "не привязан"}</p>
       {!telegram && (
         <form className="list" onSubmit={changePassword}>
@@ -1082,6 +1083,139 @@ function Settings({ session, onLogout, onUser }) {
       )}
       {message && <p className="muted">{message}</p>}
       <button type="button" className="ghost" onClick={onLogout}>Выйти</button>
+    </section>
+  );
+}
+
+function parentDiskPath(value) {
+  if (!value || value === "/") return "/";
+  const parts = value.split("/").filter(Boolean);
+  parts.pop();
+  return parts.length ? `/${parts.join("/")}` : "/";
+}
+
+function YandexDisk() {
+  const [loaded, setLoaded] = useState(false);
+  const [enabled, setEnabled] = useState(false);
+  const [binding, setBinding] = useState(null);
+  const [notice, setNotice] = useState("");
+  const [path, setPath] = useState("/");
+  const [folders, setFolders] = useState([]);
+  const [detail, setDetail] = useState("");
+
+  useEffect(() => {
+    let cancel = false;
+    (async () => {
+      const params = new URLSearchParams(window.location.search);
+      const flag = params.get("yandex");
+      if (flag) {
+        params.delete("yandex");
+        const query = params.toString();
+        window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+      }
+      try {
+        const providers = await api("/api/storage/providers");
+        const listed = await api("/api/storage/bindings");
+        if (cancel) return;
+        const on = Boolean(providers.yandex_disk?.enabled);
+        const row = (listed.bindings || []).find((item) => item.provider === "yandex_disk") || null;
+        setEnabled(on);
+        setBinding(row);
+        if (!on) setNotice("");
+        else if (flag === "connected") setNotice("Доступ разрешён. Выберите папку.");
+        else if (flag === "denied") setNotice("Яндекс не дал доступ. Можно попробовать ещё раз.");
+        else if (flag === "error") setNotice("Не удалось закончить подключение. Начните ещё раз.");
+        else if (row?.status === "needs_reauth") setNotice("Нужно заново разрешить доступ.");
+        else if (row?.status === "active") setNotice(row.meta?.folder_chosen ? `Папка: ${row.remote_root}` : "Диск подключён. Выберите папку.");
+        else setNotice("Диск ещё не подключён.");
+        if (row?.status === "active" && row.has_credentials) {
+          const start = row.meta?.folder_chosen && row.remote_root ? row.remote_root : "/";
+          setPath(start);
+          const data = await api(`/api/storage/bindings/${row.id}/folders?path=${encodeURIComponent(start)}`);
+          if (!cancel) setFolders(data.folders || []);
+        }
+      } catch (error) {
+        if (!cancel) setNotice(error.message);
+      } finally {
+        if (!cancel) setLoaded(true);
+      }
+    })();
+    return () => {
+      cancel = true;
+    };
+  }, []);
+
+  async function openFolder(nextPath) {
+    setDetail("");
+    setPath(nextPath);
+    const data = await api(`/api/storage/bindings/${binding.id}/folders?path=${encodeURIComponent(nextPath)}`);
+    setFolders(data.folders || []);
+  }
+
+  async function connect() {
+    setNotice("Открываю Яндекс…");
+    try {
+      const data = await api("/api/storage/bindings/yandex/oauth/start", { method: "POST", body: "{}" });
+      window.location.href = data.authorize_url;
+    } catch (error) {
+      setNotice(error.message);
+    }
+  }
+
+  async function chooseFolder() {
+    setDetail("");
+    try {
+      const data = await api(`/api/storage/bindings/${binding.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ remote_root: path }),
+      });
+      setBinding(data.binding);
+      setNotice(`Папка сохранена: ${data.binding.remote_root}`);
+    } catch (error) {
+      setDetail(error.message);
+    }
+  }
+
+  async function syncFolder() {
+    setDetail("Скачиваю…");
+    try {
+      const data = await api(`/api/storage/bindings/${binding.id}/sync`, { method: "POST", body: "{}" });
+      setDetail(`Скачано файлов: ${data.downloaded}. Пропущено: ${data.skipped}.`);
+    } catch (error) {
+      setDetail(error.message);
+    }
+  }
+
+  if (!loaded) return null;
+  const connected = binding?.status === "active" && binding?.has_credentials;
+  if (!enabled && !connected && !notice) return null;
+
+  return (
+    <section className="list">
+      <h2>Яндекс.Диск</h2>
+      {notice && <p className="muted">{notice}</p>}
+      {enabled && !connected && (
+        <button type="button" className="primary" onClick={connect}>Привязать Яндекс.Диск</button>
+      )}
+      {connected && (
+        <>
+          <p className="muted">{path}</p>
+          <div className="list">
+            {path !== "/" && (
+              <button type="button" className="ghost" onClick={() => openFolder(parentDiskPath(path)).catch((error) => setDetail(error.message))}>Вверх</button>
+            )}
+            {folders.map((folder) => (
+              <button key={folder.path} type="button" className="ghost" onClick={() => openFolder(folder.path).catch((error) => setDetail(error.message))}>
+                {folder.name}
+              </button>
+            ))}
+            {!folders.length && <p className="muted">Вложенных папок нет.</p>}
+          </div>
+          <button type="button" className="primary" onClick={chooseFolder}>Эта папка</button>
+          <button type="button" className="ghost" onClick={syncFolder}>Скачать файлы из папки</button>
+          {detail && <p className="muted">{detail}</p>}
+        </>
+      )}
     </section>
   );
 }

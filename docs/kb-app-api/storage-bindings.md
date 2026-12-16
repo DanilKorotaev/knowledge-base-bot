@@ -75,11 +75,11 @@ Auth: admin JWT.
 
 Turning the provider on requires client id, secret, and an https redirect (http is only accepted for localhost).
 
-`POST /api/storage/bindings/yandex/oauth/start` returns `503 yandex_disk_disabled` while that switch is off. When it is on, the response is `{ "authorize_url", "state" }`. Yandex redirects the browser to `GET /api/storage/bindings/yandex/oauth/callback`, which stores the encrypted tokens and sends the user to `/connect/`. `POST` on the same path is the same exchange for a client that already has the code. Tokens are not in either response.
+`POST /api/storage/bindings/yandex/oauth/start` returns `503 yandex_disk_disabled` while that switch is off. When it is on, the response is `{ "authorize_url", "state" }`. Yandex redirects the browser to `GET /api/storage/bindings/yandex/oauth/callback`, which stores the encrypted tokens and sends the user to `/app/?yandex=connected`. The web app opens Settings from that flag. `POST` on the same path is the same exchange for a client that already has the code. Tokens are not in either response.
 
 `GET /api/storage/bindings/{id}/folders?path=` lists child folders. `PATCH` sets `remote_root`. `POST …/sync` downloads files that sit directly in that folder into `workspaces/yandex-disk/` (at most 30 files, 8 MB each). The whole disk is not copied.
 
-The test page is [https://kbapp.staging.coredan.ru/connect/](https://kbapp.staging.coredan.ru/connect/). iOS uses the same API later.
+The button is in the web app Settings at `/app/`. iOS uses the same API later.
 
 ## Tests
 
