@@ -11,7 +11,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     git \
     bash \
-    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # Linux Cursor Agent CLI (same installer as VPS Docker). Fail the build if missing —
@@ -20,6 +19,13 @@ RUN curl -fsS https://cursor.com/install | bash \
     && test -x /root/.local/bin/cursor-agent \
     && /root/.local/bin/cursor-agent --version
 ENV PATH="/root/.local/bin:${PATH}"
+
+# GigaAM on Linux needs ffmpeg (decode) and libsndfile (torchaudio).
+# Separate from the layer above so a rebuild can keep the cached cursor-agent install.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 ENV PYTHONPATH=/app \
