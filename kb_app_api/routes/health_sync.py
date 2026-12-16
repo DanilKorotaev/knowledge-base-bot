@@ -67,6 +67,9 @@ async def upload_health_sync_files(
     body: SyncFilesBody,
 ) -> SyncFilesResponse:
     db = await get_db()
+    from kb_app_api.storage.union import ensure_union_layout
+
+    await ensure_union_layout(user)
     health_root = await db.get_user_health_data_relative(user["id"])
     kb_root = resolve_kb_root(user)
     written_relative: list[str] = []
@@ -109,16 +112,19 @@ async def upload_health_sync_files(
     try:
         from services.sync_service import SyncService
 
-        sync = SyncService.for_user(user)
-        if sync.enabled:
-            for vault_path in vault_paths:
-                from kb_app_api.vault_paths import to_vault_relative
+        from kb_app_api.storage.bindings import PROVIDER_NEXTCLOUD, binding_from_user_cache
+        from kb_app_api.storage.union import sync_routed_changes
+        from kb_app_api.vault_paths import to_vault_relative
 
-                remote_rel = to_vault_relative(user, vault_path)
-                ok = await sync.sync_file(remote_rel, direction="to")
-                if not ok:
-                    logger.warning("Health sync upload to Nextcloud failed for %s", vault_path)
-            synced = True
+        rows = await db.list_storage_bindings(int(user["id"]))
+        nextcloud = next((row for row in rows if row.get("provider") == PROVIDER_NEXTCLOUD), None)
+        sync = SyncService.for_user(user, binding=nextcloud or binding_from_user_cache(user))
+        changes = [
+            {"path": to_vault_relative(user, vault_path), "type": "modified"}
+            for vault_path in vault_paths
+        ]
+        await sync_routed_changes(user, changes)
+        synced = bool(sync.enabled)
     except Exception:
         logger.exception("Health sync Nextcloud upload failed")
         synced = False

@@ -2,6 +2,10 @@
 
 The user is chatting via the **native iOS Knowledge Base app** (KB App API).
 
+## Disks
+
+The vault root is a union, not a disk. User files live in `workspaces/nextcloud/` (Nextcloud) and `workspaces/yandex-disk/` (the chosen Yandex folder). Read and edit there. Do not ask which disk to use. Put new notes and app data in `workspaces/nextcloud/` unless the user pointed at the Yandex folder. Do not copy a file onto both disks unless they asked.
+
 ## Capabilities on this channel
 
 - Text, voice, and rich compose with attachments

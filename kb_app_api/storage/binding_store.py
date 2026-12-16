@@ -225,6 +225,19 @@ async def set_binding_folder(user_id: int, binding_id: int, remote_root: str) ->
     return await get_binding_for_user(user_id, binding_id)
 
 
+async def set_nextcloud_union_layout(user_id: int, local_subdir: str, meta: dict[str, Any]) -> None:
+    db = await get_db()
+    now = "NOW()" if isinstance(db, PostgreSQLDatabase) else "CURRENT_TIMESTAMP"
+    await _execute(
+        f"""
+        UPDATE user_storage_bindings
+        SET local_subdir = ?, meta = ?, updated_at = {now}
+        WHERE user_id = ? AND provider = 'nextcloud'
+        """,
+        (local_subdir, json.dumps(meta, separators=(",", ":")), user_id),
+    )
+
+
 async def set_binding_status(user_id: int, binding_id: int, status: str) -> None:
     db = await get_db()
     now = "NOW()" if isinstance(db, PostgreSQLDatabase) else "CURRENT_TIMESTAMP"

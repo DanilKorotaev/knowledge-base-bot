@@ -31,13 +31,18 @@ async def revert_file_change_or_raise(change_id: int, user_internal_id: int) -> 
 
     user = await db.get_user_by_id(user_internal_id)
     rel = (change["file_path"] or "").lstrip("/")
-    # Prefer base-relative path (localized changes); fall back to vault-relative.
-    candidate = (kb_base() / rel).resolve()
-    base = kb_base()
-    if candidate == base or base in candidate.parents:
-        file_path = candidate
+    from kb_app_api.storage.union import placed_path
+    from kb_app_api.vault_paths import absolute_vault_root, to_vault_relative
+
+    if user and user.get("login"):
+        file_path = placed_path(absolute_vault_root(user), to_vault_relative(user, rel))
     else:
-        file_path = resolve_kb_root(user) / rel
+        candidate = (kb_base() / rel).resolve()
+        base = kb_base()
+        if candidate == base or base in candidate.parents:
+            file_path = candidate
+        else:
+            file_path = resolve_kb_root(user) / rel
 
     try:
         if change["change_type"] == "created":
@@ -59,15 +64,14 @@ async def revert_file_change_or_raise(change_id: int, user_internal_id: int) -> 
         ) from e
 
     if user and user.get("login"):
-        sync_service = SyncService.for_user(user)
-        if sync_service.enabled:
-            try:
-                from kb_app_api.vault_paths import to_vault_relative
+        try:
+            from kb_app_api.storage.union import sync_routed_changes
 
-                remote_rel = to_vault_relative(user, rel)
-                await sync_service.sync_file(remote_rel, direction="to")
-            except Exception as e:
-                logger.warning("Синхронизация после отката: %s", e)
+            remote_rel = to_vault_relative(user, str(file_path.relative_to(absolute_vault_root(user))))
+            kind = "deleted" if change["change_type"] == "created" else "modified"
+            await sync_routed_changes(user, [{"path": remote_rel, "type": kind}])
+        except Exception as e:
+            logger.warning("Синхронизация после отката: %s", e)
     else:
         sync_service = SyncService()
         if sync_service.enabled:

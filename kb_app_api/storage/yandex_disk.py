@@ -188,6 +188,40 @@ async def move_path(binding: dict[str, Any], src: str, dst: str) -> None:
     )
 
 
+def _remote_file(binding: dict[str, Any], relative: str) -> str:
+    root = normalize_disk_path(str(binding.get("remote_root") or "/")).rstrip("/")
+    rel = relative.replace("\\", "/").strip().lstrip("/")
+    if not rel or ".." in Path(rel).parts:
+        raise APIError("validation_error", "Некорректный путь на Диске")
+    if root == "/":
+        return f"/{rel}"
+    return f"{root}/{rel}"
+
+
+async def push_changes(binding: dict[str, Any], local_dir: Path, changes: list[dict[str, Any]]) -> None:
+    """Upload or delete files under the chosen Yandex folder. Last write wins."""
+    meta = binding.get("meta") if isinstance(binding.get("meta"), dict) else {}
+    if not meta.get("folder_chosen"):
+        raise APIError("folder_required", "Сначала выберите папку на Яндекс.Диске")
+    if normalize_disk_path(str(binding.get("remote_root") or "/")) == "/":
+        raise APIError("folder_required", "Выберите папку базы, а не весь Диск")
+    for change in changes:
+        relative = str(change.get("path") or "")
+        remote = _remote_file(binding, relative)
+        local_file = local_dir.joinpath(*Path(relative).parts)
+        kind = str(change.get("type") or "")
+        if kind == "deleted":
+            await delete_path(binding, remote)
+            continue
+        if not local_file.is_file():
+            continue
+        payload = local_file.read_bytes()
+        if len(payload) > SYNC_MAX_BYTES:
+            logger.info("yandex push skipped oversized path=%s", relative)
+            continue
+        await upload_bytes(binding, remote, payload)
+
+
 async def sync_folder(binding: dict[str, Any], local_dir: Path) -> dict[str, Any]:
     """Download files sitting directly in the chosen folder. Subfolders stay put."""
     meta = binding.get("meta") if isinstance(binding.get("meta"), dict) else {}

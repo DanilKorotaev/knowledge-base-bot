@@ -245,15 +245,18 @@ class QueryProcessingService:
         
         try:
             # Проверить актуальность базы знаний (быстрая синхронизация из NextCloud)
-            sync_service = (
-                SyncService.for_user(vault_user)
-                if vault_user is not None
-                else self._get_sync_service()
-            )
+            if vault_user is not None:
+                from kb_app_api.storage.union import ensure_union_layout, pull_bindings
+
+                await ensure_union_layout(vault_user)
+                await pull_bindings(vault_user)
+                sync_service = None
+            else:
+                sync_service = self._get_sync_service()
             sync_updated = False
             
             sync_start = time.time()
-            if sync_service.enabled:
+            if sync_service is not None and sync_service.enabled:
                 try:
                     async def notify_sync(msg: str, is_important: bool = False):
                         """Callback для уведомлений о синхронизации"""
@@ -488,10 +491,10 @@ class QueryProcessingService:
 
         db = await self._get_db()
         if api_user is not None:
-            sync_service = SyncService.for_user(api_user)
             from kb_app_api.vault_paths import changes_to_vault_relative
 
             sync_payload = changes_to_vault_relative(api_user, changes)
+            sync_service = None
         else:
             sync_service = self._get_sync_service()
             sync_payload = changes
@@ -529,7 +532,12 @@ class QueryProcessingService:
         except Exception as e:
             logger.warning("Boards invalidate after file changes: %s", e, exc_info=True)
 
-        sync_success = await sync_service.sync_changes(sync_payload)
+        if api_user is not None:
+            from kb_app_api.storage.union import sync_routed_changes
+
+            sync_success = await sync_routed_changes(api_user, sync_payload)
+        else:
+            sync_success = await sync_service.sync_changes(sync_payload)
 
         # Auto links after Cursor edits were for Telegram WebView (public OCS shares).
         # KB App opens files via /api/files/open-link (auth) or optional /share-link on demand.
@@ -667,13 +675,19 @@ class QueryProcessingService:
                 await db.add_message(session_id, str(MessageRole.USER), query)
                 save_user_message = False
 
-            sync_service = (
-                SyncService.for_user(api_user)
-                if api_user is not None
-                else self._get_sync_service()
-            )
             sync_start = time.time()
-            if sync_service.enabled:
+            if api_user is not None:
+                from kb_app_api.storage.union import ensure_union_layout, pull_bindings
+
+                try:
+                    await ensure_union_layout(api_user)
+                    await pull_bindings(api_user)
+                except Exception as e:
+                    logger.warning("Ошибка при синхронизации (KB App API): %s", e)
+                sync_service = None
+            else:
+                sync_service = self._get_sync_service()
+            if sync_service is not None and sync_service.enabled:
                 try:
                     async def notify_sync(msg: str, is_important: bool = False) -> None:
                         logger.debug("KB App API sync: %s", msg)

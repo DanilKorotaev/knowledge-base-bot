@@ -81,6 +81,8 @@ Turning the provider on requires client id, secret, and an https redirect (http 
 
 The button is in the web app Settings at `/app/`. iOS uses the same API later.
 
+The agent cwd stays the user vault. After the one-time union move, Nextcloud files live in `workspaces/nextcloud/` and the chosen Yandex folder in `workspaces/yandex-disk/`. A change syncs only to the disk whose folder matches the path. Chat uploads (`.kb_app_api_uploads`) stay at the vault root. Conflicts stay last-write-wins, the same as Nextcloud sync today.
+
 ## Tests
 
 `kb_app_api/tests/test_storage_bindings.py` — migration backfill, sync via the adapter, no secrets in JSON.
