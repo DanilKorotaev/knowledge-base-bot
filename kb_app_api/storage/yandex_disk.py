@@ -6,6 +6,7 @@ Paths in this module are Disk paths like ``/KnowledgeBase``, without the
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -20,13 +21,18 @@ API = "https://cloud-api.yandex.net/v1/disk"
 _PAGE = 200
 
 
-def sync_limits() -> tuple[int | None, int | None]:
-    """Optional caps: max files, max bytes per file.
+_LOCAL_GRACE_SECONDS = 600
 
-    ``None`` means unlimited. A later admin setting can return numbers here.
-    Nothing is capped until that setting exists.
+
+async def sync_limits() -> tuple[int | None, int | None]:
+    """Optional caps from the admin setting: max files, max bytes per file.
+
+    ``None`` means unlimited. Empty admin fields stay unlimited.
     """
-    return None, None
+    from kb_app_api.storage.provider_settings import load_yandex_disk_settings
+
+    settings = await load_yandex_disk_settings()
+    return settings.max_files, settings.max_bytes
 
 
 def normalize_disk_path(path: str) -> str:
@@ -246,14 +252,18 @@ async def push_changes(binding: dict[str, Any], local_dir: Path, changes: list[d
     meta = binding.get("meta") if isinstance(binding.get("meta"), dict) else {}
     if not meta.get("folder_chosen"):
         raise APIError("folder_required", "Сначала выберите папку на Яндекс.Диске")
-    _max_files, max_bytes = sync_limits()
+    _max_files, max_bytes = await sync_limits()
     for change in changes:
         relative = str(change.get("path") or "")
         remote = _remote_file(binding, relative)
         local_file = local_dir.joinpath(*Path(relative).parts)
         kind = str(change.get("type") or "")
         if kind == "deleted":
-            await delete_path(binding, remote)
+            try:
+                await delete_path(binding, remote)
+            except YandexDiskError as exc:
+                if exc.status != 404:
+                    raise
             continue
         if not local_file.is_file():
             continue
@@ -271,14 +281,46 @@ def _safe_name(name: str) -> str:
     return cleaned
 
 
+def _prune_local_extras(local_dir: Path, remote_files: set[str], *, now: float | None = None) -> int:
+    """Remove local files the Disk no longer has.
+
+    A file younger than ten minutes stays. That is the same grace Nextcloud
+    uses so a note the agent just created is not deleted before it is uploaded.
+    """
+    moment = time.time() if now is None else now
+    if not local_dir.is_dir():
+        return 0
+    deleted = 0
+    for path in sorted((item for item in local_dir.rglob("*") if item.is_file()), reverse=True):
+        if path.name.endswith(".part"):
+            continue
+        relative = path.relative_to(local_dir).as_posix()
+        if relative in remote_files:
+            continue
+        if moment - path.stat().st_mtime < _LOCAL_GRACE_SECONDS:
+            continue
+        path.unlink()
+        deleted += 1
+        parent = path.parent
+        while parent != local_dir and parent.exists():
+            try:
+                next(parent.iterdir())
+                break
+            except StopIteration:
+                parent.rmdir()
+                parent = parent.parent
+    return deleted
+
+
 async def _download_tree(
     binding: dict[str, Any],
     remote: str,
     local_dir: Path,
     state: dict[str, int],
     seen: set[str],
+    remote_files: set[str],
 ) -> None:
-    max_files, max_bytes = sync_limits()
+    max_files, max_bytes = await sync_limits()
     stack: list[tuple[str, Path]] = [(normalize_disk_path(remote), local_dir)]
     while stack:
         current, folder = stack.pop()
@@ -297,6 +339,8 @@ async def _download_tree(
                     continue
                 stack.append((child, folder / name))
                 continue
+            relative = (folder / name).relative_to(local_dir).as_posix()
+            remote_files.add(relative)
             size = int(item.get("size") or 0)
             if (max_files is not None and state["downloaded"] >= max_files) or (
                 max_bytes is not None and size > max_bytes
@@ -317,11 +361,14 @@ async def sync_folder(binding: dict[str, Any], local_dir: Path) -> dict[str, Any
         raise APIError("folder_required", "Сначала выберите папку на Яндекс.Диске")
     remote_root = normalize_disk_path(str(binding.get("remote_root") or "/"))
     state = {"downloaded": 0, "skipped": 0}
-    await _download_tree(binding, remote_root, local_dir, state, set())
+    remote_files: set[str] = set()
+    await _download_tree(binding, remote_root, local_dir, state, set(), remote_files)
+    deleted = _prune_local_extras(local_dir, remote_files)
     logger.info(
-        "yandex sync binding_id=%s downloaded=%s skipped=%s",
+        "yandex sync binding_id=%s downloaded=%s skipped=%s deleted=%s",
         binding.get("id"),
         state["downloaded"],
         state["skipped"],
+        deleted,
     )
-    return {"downloaded": state["downloaded"], "skipped": state["skipped"]}
+    return {"downloaded": state["downloaded"], "skipped": state["skipped"], "deleted": deleted}

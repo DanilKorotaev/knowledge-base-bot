@@ -194,14 +194,25 @@ class TestYandexOAuth(unittest.TestCase):
         self.assertEqual(chosen.json()["binding"]["remote_root"], "/Notes")
         self.assertTrue(chosen.json()["binding"]["meta"]["folder_chosen"])
 
+        folder = Path(_kb_dir) / "users" / "ydoauthuser" / "workspaces" / "yandex-disk"
+        folder.mkdir(parents=True, exist_ok=True)
+        stale = folder / "gone.txt"
+        stale.write_bytes(b"old")
+        os.utime(stale, (1, 1))
+        fresh = folder / "just-now.md"
+        fresh.write_bytes(b"new")
+
         synced = self.client.post(
             f"/api/storage/bindings/{binding['id']}/sync",
             headers=self.user,
         )
         self.assertEqual(synced.status_code, 200, synced.text)
         self.assertEqual(synced.json()["downloaded"], 1)
-        saved = Path(_kb_dir) / "users" / "ydoauthuser" / "workspaces" / "yandex-disk" / "note.md"
+        self.assertEqual(synced.json()["deleted"], 1)
+        saved = folder / "note.md"
         self.assertEqual(saved.read_bytes(), b"note")
+        self.assertFalse(stale.exists())
+        self.assertEqual(fresh.read_bytes(), b"new")
 
     def test_browser_callback_redirects_without_echoing_the_code(self) -> None:
         started = self.client.post(
@@ -217,3 +228,27 @@ class TestYandexOAuth(unittest.TestCase):
         self.assertEqual(response.status_code, 302, response.text)
         self.assertEqual(response.headers["location"], "/app/?yandex=connected")
         self.assertNotIn("auth-code", response.headers["location"])
+
+    def test_deleted_local_file_is_removed_on_the_disk(self) -> None:
+        import asyncio
+
+        from kb_app_api.storage import yandex_disk
+
+        deleted: list[str] = []
+
+        async def fake_delete(_binding: dict, remote: str) -> None:
+            deleted.append(remote)
+
+        original = yandex_disk.delete_path
+        yandex_disk.delete_path = fake_delete
+        try:
+            asyncio.run(
+                yandex_disk.push_changes(
+                    {"meta": {"folder_chosen": True}, "remote_root": "/"},
+                    Path("/tmp"),
+                    [{"path": "sync-probe.md", "type": "deleted"}],
+                )
+            )
+        finally:
+            yandex_disk.delete_path = original
+        self.assertEqual(deleted, ["/sync-probe.md"])

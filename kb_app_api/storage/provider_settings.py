@@ -39,12 +39,39 @@ CREATE TABLE IF NOT EXISTS app_settings (
 """
 
 
+KEEP_STORED = object()
+
+
+def _stored_limit(value: Any) -> int | None:
+    try:
+        return _optional_limit(value)
+    except ValueError:
+        return None
+
+
+def _optional_limit(value: Any) -> int | None:
+    """A positive cap. Empty, zero, and negative mean unlimited."""
+    if value is None or value == "":
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("limit") from exc
+    if number <= 0:
+        return None
+    if number > 1_000_000_000:
+        raise ValueError("limit")
+    return number
+
+
 @dataclass(frozen=True)
 class YandexDiskProviderSettings:
     enabled: bool = False
     client_id: str = ""
     client_secret_enc: str = ""
     redirect_uri: str = ""
+    max_files: int | None = None
+    max_bytes: int | None = None
 
     def ready(self) -> bool:
         return bool(
@@ -62,6 +89,8 @@ class YandexDiskProviderSettings:
             "client_id": self.client_id,
             "client_secret_set": bool(self.client_secret_enc),
             "redirect_uri": self.redirect_uri,
+            "max_files": self.max_files,
+            "max_bytes": self.max_bytes,
         }
 
 
@@ -176,6 +205,8 @@ def _from_json(raw: str | None) -> YandexDiskProviderSettings:
         client_id=str(data.get("client_id") or ""),
         client_secret_enc=str(data.get("client_secret_enc") or ""),
         redirect_uri=str(data.get("redirect_uri") or ""),
+        max_files=_stored_limit(data.get("max_files")),
+        max_bytes=_stored_limit(data.get("max_bytes")),
     )
 
 
@@ -189,8 +220,13 @@ async def save_yandex_disk_settings(
     client_id: str,
     redirect_uri: str,
     client_secret: str | None,
+    max_files: Any = KEEP_STORED,
+    max_bytes: Any = KEEP_STORED,
 ) -> YandexDiskProviderSettings:
-    """Persist settings. ``client_secret`` None keeps the stored ciphertext."""
+    """Persist settings. ``client_secret`` None keeps the stored ciphertext.
+
+    Omitted limits keep the stored caps. ``None`` or ``0`` clears a cap.
+    """
     current = await load_yandex_disk_settings()
     try:
         client_id = validate_client_id(client_id)
@@ -213,6 +249,8 @@ async def save_yandex_disk_settings(
         client_id=client_id,
         client_secret_enc=secret_enc,
         redirect_uri=redirect_uri,
+        max_files=current.max_files if max_files is KEEP_STORED else _optional_limit(max_files),
+        max_bytes=current.max_bytes if max_bytes is KEEP_STORED else _optional_limit(max_bytes),
     )
     if enabled and not stored.ready():
         raise ValueError("incomplete")
@@ -222,6 +260,8 @@ async def save_yandex_disk_settings(
         "client_id": stored.client_id,
         "client_secret_enc": stored.client_secret_enc,
         "redirect_uri": stored.redirect_uri,
+        "max_files": stored.max_files,
+        "max_bytes": stored.max_bytes,
     }
     await _store_value(json.dumps(payload, separators=(",", ":")))
     logger.info(

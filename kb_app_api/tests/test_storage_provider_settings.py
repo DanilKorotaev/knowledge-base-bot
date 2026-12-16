@@ -156,7 +156,40 @@ class TestYandexDiskProviderSettings(unittest.TestCase):
         )
         self.assertEqual(again.status_code, 200, again.text)
         self.assertTrue(again.json()["client_secret_set"])
+        self.assertIsNone(again.json()["max_files"])
+        self.assertIsNone(again.json()["max_bytes"])
         self.assertNotIn(_SECRET, again.text)
+
+        capped = self.client.put(
+            "/api/admin/storage/providers/yandex_disk",
+            headers=self.admin,
+            json={
+                "enabled": True,
+                "client_id": "clientid1",
+                "redirect_uri": _REDIRECT,
+                "max_files": 30,
+                "max_bytes": 8 * 1024 * 1024,
+            },
+        )
+        self.assertEqual(capped.status_code, 200, capped.text)
+        self.assertEqual(capped.json()["max_files"], 30)
+        self.assertEqual(capped.json()["max_bytes"], 8 * 1024 * 1024)
+        self.assertTrue(capped.json()["client_secret_set"])
+
+        cleared = self.client.put(
+            "/api/admin/storage/providers/yandex_disk",
+            headers=self.admin,
+            json={
+                "enabled": True,
+                "client_id": "clientid1",
+                "redirect_uri": _REDIRECT,
+                "max_files": 0,
+                "max_bytes": None,
+            },
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertIsNone(cleared.json()["max_files"])
+        self.assertIsNone(cleared.json()["max_bytes"])
 
         start = self.client.post(
             "/api/storage/bindings/yandex/oauth/start",

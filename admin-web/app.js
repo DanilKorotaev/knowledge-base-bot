@@ -252,6 +252,13 @@
     return `${location.origin}/api/storage/bindings/yandex/oauth/callback`;
   }
 
+  function limitOrNull(id) {
+    const raw = document.getElementById(id).value.trim();
+    if (!raw) return null;
+    if (!/^[1-9]\d*$/.test(raw)) return undefined;
+    return Number(raw);
+  }
+
   async function loadYandexDisk() {
     const status = document.getElementById("yd-status");
     const res = await api("/api/admin/storage/providers/yandex_disk");
@@ -263,6 +270,8 @@
     document.getElementById("yd-enabled").checked = Boolean(data.enabled);
     document.getElementById("yd-client-id").value = data.client_id || "";
     document.getElementById("yd-redirect").value = data.redirect_uri || suggestedYandexRedirect();
+    document.getElementById("yd-max-files").value = data.max_files || "";
+    document.getElementById("yd-max-bytes").value = data.max_bytes || "";
     const secret = document.getElementById("yd-client-secret");
     secret.value = "";
     secret.placeholder = data.client_secret_set
@@ -283,6 +292,14 @@
     };
     const secret = secretInput.value.trim();
     if (secret) body.client_secret = secret;
+    const maxFiles = limitOrNull("yd-max-files");
+    const maxBytes = limitOrNull("yd-max-bytes");
+    if (maxFiles === undefined || maxBytes === undefined) {
+      status.textContent = "Квота — целое число больше нуля или пустое поле.";
+      return;
+    }
+    body.max_files = maxFiles;
+    body.max_bytes = maxBytes;
     status.textContent = "Сохраняю…";
     const res = await api("/api/admin/storage/providers/yandex_disk", {
       method: "PUT",

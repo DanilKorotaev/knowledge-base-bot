@@ -19,6 +19,7 @@ from kb_app_api.storage.binding_store import (
 )
 from kb_app_api.storage.bindings import public_binding
 from kb_app_api.storage.provider_settings import (
+    KEEP_STORED,
     load_yandex_disk_settings,
     save_yandex_disk_settings,
 )
@@ -38,6 +39,8 @@ class YandexDiskSettingsBody(BaseModel):
     client_id: str = ""
     redirect_uri: str = ""
     client_secret: str | None = Field(default=None, max_length=256)
+    max_files: int | None = None
+    max_bytes: int | None = None
 
 
 class YandexCallbackBody(BaseModel):
@@ -184,16 +187,21 @@ async def put_yandex_disk_provider(
     _: Annotated[dict[str, Any], Depends(require_admin)],
 ) -> dict[str, Any]:
     try:
+        present = body.model_fields_set
         stored = await save_yandex_disk_settings(
             enabled=body.enabled,
             client_id=body.client_id,
             redirect_uri=body.redirect_uri,
             client_secret=body.client_secret,
+            max_files=body.max_files if "max_files" in present else KEEP_STORED,
+            max_bytes=body.max_bytes if "max_bytes" in present else KEEP_STORED,
         )
     except ValueError as exc:
         code = str(exc)
         if code == "incomplete":
             message = "Чтобы включить Яндекс.Диск, нужны client id, secret и redirect URI"
+        elif code == "limit":
+            message = "Квота должна быть целым положительным числом или пустой"
         elif code == "client_secret":
             message = "Некорректный client secret"
         elif code == "redirect_uri":

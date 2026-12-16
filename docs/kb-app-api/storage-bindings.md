@@ -77,7 +77,7 @@ Turning the provider on requires client id, secret, and an https redirect (http 
 
 `POST /api/storage/bindings/yandex/oauth/start` returns `503 yandex_disk_disabled` while that switch is off. When it is on, the response is `{ "authorize_url", "state" }`. Yandex redirects the browser to `GET /api/storage/bindings/yandex/oauth/callback`, which stores the encrypted tokens and sends the user to `/app/?yandex=connected`. The web app opens Settings from that flag. `POST` on the same path is the same exchange for a client that already has the code. Tokens are not in either response.
 
-`GET /api/storage/bindings/{id}/folders?path=` lists child folders. `PATCH` sets `remote_root`, including `/` for the whole Disk. `POST …/sync` downloads that location, nested folders included, into `workspaces/yandex-disk/`. There is no default file-count or file-size cap; `sync_limits()` is the hook for a later admin quota.
+`GET /api/storage/bindings/{id}/folders?path=` lists child folders. `PATCH` sets `remote_root`, including `/` for the whole Disk. `POST …/sync` downloads that location, nested folders included, into `workspaces/yandex-disk/`, and removes local files the Disk no longer has. A local file younger than ten minutes is kept, the same grace as Nextcloud. A deleted change under `workspaces/yandex-disk/` is deleted on the Disk. Admin `max_files` and `max_bytes` are optional caps; empty means unlimited.
 
 The button is in the web app Settings at `/app/`. iOS uses the same API later.
 
