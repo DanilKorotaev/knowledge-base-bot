@@ -30,7 +30,7 @@ STT_GIGAAM_SKIP_POLISH=true        # e2e already punctuates
 # STT_GIGAAM_MLX_MODEL_TYPE=rnnt
 ```
 
-Install optional deps (host venv, not required in Docker Linux image):
+Install optional deps on the Mac host venv (MLX). The staging API image is Linux, so it cannot load MLX: that image installs `ffmpeg` and `requirements-gigaam-linux.txt` and must set `STT_GIGAAM_BACKEND=transformers`.
 
 ```bash
 cd ~/Projects/knowledge-base-bot   # or runtime path

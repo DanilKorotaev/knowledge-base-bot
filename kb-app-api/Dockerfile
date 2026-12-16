@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     git \
     bash \
+    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # Linux Cursor Agent CLI (same installer as VPS Docker). Fail the build if missing —
@@ -25,8 +26,9 @@ ENV PYTHONPATH=/app \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-gigaam-linux.txt ./
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir -r requirements-gigaam-linux.txt
 
 COPY . .
 

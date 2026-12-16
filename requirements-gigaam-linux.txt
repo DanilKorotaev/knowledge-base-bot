@@ -1,0 +1,9 @@
+# GigaAM inside the Linux API image (staging Docker).
+# MLX (gigaam-mlx) is macOS-only; this file is the transformers fallback.
+# Host Mac installs stay in requirements-gigaam.txt.
+torch>=2.2.0
+torchaudio>=2.2.0
+transformers>=4.45.0
+sentencepiece>=0.2.0
+hydra-core>=1.3.0
+omegaconf>=2.3.0
