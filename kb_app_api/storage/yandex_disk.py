@@ -178,8 +178,8 @@ async def download_bytes(binding: dict[str, Any], remote_path: str) -> bytes:
     href = slot.get("href") if isinstance(slot, dict) else ""
     if not href:
         raise YandexDiskError(502, "no_download_href")
-    response = await yandex_http.request("GET", str(href), timeout=None)
-    if response.status_code >= 400:
+    response = await yandex_http.request("GET", str(href), timeout=None, follow_redirects=True)
+    if response.status_code >= 300:
         raise YandexDiskError(response.status_code, "download_failed")
     return response.content
 
@@ -197,8 +197,10 @@ async def download_to_path(binding: dict[str, Any], remote_path: str, dest: Path
         raise YandexDiskError(502, "no_download_href")
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = dest.with_name(dest.name + ".part")
-    response = await yandex_http.request("GET", str(href), timeout=None, write_to=partial)
-    if response.status_code >= 400:
+    response = await yandex_http.request(
+        "GET", str(href), timeout=None, follow_redirects=True, write_to=partial
+    )
+    if response.status_code >= 300:
         partial.unlink(missing_ok=True)
         raise YandexDiskError(response.status_code, "download_failed")
     if not partial.is_file():
