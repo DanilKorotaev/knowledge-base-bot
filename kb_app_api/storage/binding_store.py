@@ -210,6 +210,21 @@ async def update_binding_credentials(
     )
 
 
+async def delete_yandex_binding(user_id: int, binding_id: int) -> bool:
+    """Drop the Yandex row and its tokens. Returns false when it is not this user's."""
+    existing = await get_binding_for_user(user_id, binding_id)
+    if not existing or existing.get("provider") != PROVIDER_YANDEX_DISK:
+        return False
+    await _execute(
+        """
+        DELETE FROM user_storage_bindings
+        WHERE id = ? AND user_id = ? AND provider = ?
+        """,
+        (binding_id, user_id, PROVIDER_YANDEX_DISK),
+    )
+    return True
+
+
 async def set_binding_folder(user_id: int, binding_id: int, remote_root: str) -> dict[str, Any] | None:
     db = await get_db()
     now = "NOW()" if isinstance(db, PostgreSQLDatabase) else "CURRENT_TIMESTAMP"

@@ -124,6 +124,8 @@ class TestYandexOAuth(unittest.TestCase):
                     200,
                     {"access_token": _TOKEN, "refresh_token": _REFRESH, "expires_in": 3600},
                 )
+            if url.endswith("/resources") and method == "PUT":
+                return _response(201, {})
             if url.endswith("/resources") and method == "GET":
                 return _response(
                     200,
@@ -252,3 +254,97 @@ class TestYandexOAuth(unittest.TestCase):
         finally:
             yandex_disk.delete_path = original
         self.assertEqual(deleted, ["/sync-probe.md"])
+
+    def _connect(self) -> int:
+        started = self.client.post(
+            "/api/storage/bindings/yandex/oauth/start",
+            headers=self.user,
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        done = self.client.post(
+            "/api/storage/bindings/yandex/oauth/callback",
+            headers=self.user,
+            json={"code": "auth-code", "state": started.json()["state"]},
+        )
+        self.assertEqual(done.status_code, 200, done.text)
+        return int(done.json()["binding"]["id"])
+
+    def test_create_folder_selects_it_and_rejects_a_bad_name(self) -> None:
+        binding_id = self._connect()
+        created = self.client.post(
+            f"/api/storage/bindings/{binding_id}/folders",
+            headers=self.user,
+            json={"name": "Notes", "parent": "/"},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        body = created.json()
+        self.assertEqual(body["created"], "/Notes")
+        self.assertEqual(body["binding"]["remote_root"], "/Notes")
+        self.assertTrue(body["binding"]["meta"]["folder_chosen"])
+        self.assertIn(("PUT", "https://cloud-api.yandex.net/v1/disk/resources"), self.calls)
+        rejected = self.client.post(
+            f"/api/storage/bindings/{binding_id}/folders",
+            headers=self.user,
+            json={"name": "../secret", "parent": "/"},
+        )
+        self.assertEqual(rejected.status_code, 400, rejected.text)
+
+    def test_create_folder_reports_a_name_already_on_the_disk(self) -> None:
+        binding_id = self._connect()
+
+        async def _conflict(method: str, url: str, **kwargs: object) -> httpx.Response:
+            if method == "PUT" and url.endswith("/resources"):
+                return _response(409, {"error": "DiskPathPointsToExistentDirectoryError"})
+            return await self._original(method, url, **kwargs)
+
+        self._http.request = _conflict  # type: ignore[assignment]
+        created = self.client.post(
+            f"/api/storage/bindings/{binding_id}/folders",
+            headers=self.user,
+            json={"name": "Notes", "parent": "/photos"},
+        )
+        self.assertEqual(created.status_code, 409, created.text)
+
+    def test_unbind_can_keep_or_remove_only_the_local_copy(self) -> None:
+        binding_id = self._connect()
+        folder = Path(_kb_dir) / "users" / "ydoauthuser" / "workspaces" / "yandex-disk"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "keep.md").write_bytes(b"stay")
+        other = Path(_kb_dir) / "users" / "ydoauthuser" / "README.md"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_bytes(b"vault")
+
+        kept = self.client.delete(
+            f"/api/storage/bindings/{binding_id}",
+            headers=self.user,
+            params={"delete_local": "false"},
+        )
+        self.assertEqual(kept.status_code, 200, kept.text)
+        self.assertTrue((folder / "keep.md").is_file())
+        self.assertTrue(other.is_file())
+        gone = self.client.get("/api/storage/bindings", headers=self.user)
+        self.assertFalse(any(row["id"] == binding_id for row in gone.json()["bindings"]))
+
+        again = self._connect()
+        (folder / "keep.md").write_bytes(b"stay")
+        removed = self.client.delete(
+            f"/api/storage/bindings/{again}",
+            headers=self.user,
+            params={"delete_local": "true"},
+        )
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertFalse(folder.exists())
+        self.assertTrue(other.is_file())
+
+    def test_unbind_of_someone_elses_binding_is_not_found(self) -> None:
+        from kb_app_api.tests.auth_test_helpers import bearer_headers
+
+        binding_id = self._connect()
+        other = bearer_headers(self.client, login="ydother", password="password123")
+        denied = self.client.delete(
+            f"/api/storage/bindings/{binding_id}",
+            headers=other,
+        )
+        self.assertEqual(denied.status_code, 404, denied.text)
+        still = self.client.get("/api/storage/bindings", headers=self.user)
+        self.assertTrue(any(row["id"] == binding_id for row in still.json()["bindings"]))

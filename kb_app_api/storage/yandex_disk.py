@@ -151,6 +151,33 @@ async def list_dir(binding: dict[str, Any], path: str = "/") -> list[dict[str, A
     return result
 
 
+def single_folder_name(name: str) -> str:
+    raw = (name or "").strip()
+    if not raw or raw in {".", ".."} or "/" in raw or "\\" in raw:
+        raise APIError("validation_error", "Некорректное имя папки")
+    return raw
+
+
+def child_disk_path(parent: str, name: str) -> str:
+    folder = single_folder_name(name)
+    root = normalize_disk_path(parent)
+    if root == "/":
+        return f"/{folder}"
+    return f"{root}/{folder}"
+
+
+async def create_folder(binding: dict[str, Any], parent: str, name: str) -> str:
+    """Create one folder on the Disk. An existing folder is a 409."""
+    path = child_disk_path(parent, name)
+    try:
+        await _request(binding, "PUT", f"{API}/resources", params={"path": path})
+    except YandexDiskError as exc:
+        if exc.status == 409:
+            raise APIError("folder_exists", "Такая папка уже есть", status_code=409) from exc
+        raise
+    return path
+
+
 async def list_folders(binding: dict[str, Any], path: str = "/") -> list[dict[str, str]]:
     return [
         {"name": item["name"], "path": item["path"]}

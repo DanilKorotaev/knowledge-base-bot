@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -14,6 +15,7 @@ from kb_app_api.deps import get_api_user, require_admin
 from kb_app_api.errors import APIError
 from kb_app_api.storage.binding_store import (
     PROVIDER_YANDEX_DISK,
+    delete_yandex_binding,
     get_binding_for_user,
     set_binding_folder,
 )
@@ -23,7 +25,13 @@ from kb_app_api.storage.provider_settings import (
     load_yandex_disk_settings,
     save_yandex_disk_settings,
 )
-from kb_app_api.storage.yandex_disk import list_folders, normalize_disk_path, sync_folder
+from kb_app_api.storage.yandex_disk import (
+    YandexDiskError,
+    create_folder,
+    list_folders,
+    normalize_disk_path,
+    sync_folder,
+)
 from kb_app_api.storage.yandex_oauth import YandexAuthError, complete_oauth, start_oauth
 from kb_app_api.vault_paths import absolute_vault_root
 from utils.db_helpers import get_db
@@ -50,6 +58,12 @@ class YandexCallbackBody(BaseModel):
 
 class PatchBindingBody(BaseModel):
     remote_root: str = Field(min_length=1, max_length=1024)
+
+
+class CreateYandexFolderBody(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    parent: str = "/"
+    select: bool = True
 
 
 async def instance_storage_providers() -> dict[str, dict[str, bool]]:
@@ -138,6 +152,69 @@ async def yandex_folders(
         logger.info("yandex folder list failed binding_id=%s", binding_id)
         raise APIError("yandex_disk_error", "Не удалось прочитать папки на Диске", status_code=502) from exc
     return {"path": normalize_disk_path(path), "folders": folders}
+
+
+def _yandex_local_dir(user: dict[str, Any]) -> Path:
+    """The Yandex mirror inside this user's vault, never a path outside it."""
+    vault = Path(str(user.get("vault_root_absolute") or absolute_vault_root(user))).resolve()
+    local = (vault / "workspaces" / "yandex-disk").resolve()
+    if vault != local and vault not in local.parents:
+        raise APIError("validation_error", "Некорректный путь локальной копии")
+    return local
+
+
+@router.post("/bindings/{binding_id}/folders")
+async def create_yandex_folder(
+    binding_id: int,
+    body: CreateYandexFolderBody,
+    user: Annotated[dict[str, Any], Depends(get_api_user)],
+) -> dict[str, Any]:
+    binding = await _yandex_binding(int(user["id"]), binding_id)
+    parent = normalize_disk_path(body.parent)
+    try:
+        created = await create_folder(binding, parent, body.name)
+    except APIError:
+        raise
+    except YandexDiskError as exc:
+        logger.info("yandex mkdir failed binding_id=%s status=%s", binding_id, exc.status)
+        raise APIError("yandex_disk_error", "Не удалось создать папку на Диске", status_code=502) from exc
+    except Exception as exc:
+        logger.info("yandex mkdir failed binding_id=%s", binding_id)
+        raise APIError("yandex_disk_error", "Не удалось создать папку на Диске", status_code=502) from exc
+    updated = binding
+    if body.select:
+        stored = await set_binding_folder(int(user["id"]), binding_id, created)
+        if stored:
+            updated = stored
+    try:
+        folders = await list_folders(updated, parent)
+    except Exception as exc:
+        logger.info("yandex folder list after mkdir failed binding_id=%s", binding_id)
+        raise APIError("yandex_disk_error", "Папка создана, но список не прочитался", status_code=502) from exc
+    return {
+        "path": parent,
+        "created": created,
+        "folders": folders,
+        "binding": public_binding(updated),
+    }
+
+
+@router.delete("/bindings/{binding_id}")
+async def delete_binding(
+    binding_id: int,
+    user: Annotated[dict[str, Any], Depends(get_api_user)],
+    delete_local: bool = False,
+) -> dict[str, bool]:
+    removed = await delete_yandex_binding(int(user["id"]), binding_id)
+    if not removed:
+        raise APIError("not_found", "Подключение Яндекс.Диска не найдено", status_code=404)
+    if delete_local:
+        local = _yandex_local_dir(user)
+        if local.is_symlink():
+            local.unlink()
+        elif local.is_dir():
+            shutil.rmtree(local)
+    return {"deleted": True}
 
 
 @router.patch("/bindings/{binding_id}")
