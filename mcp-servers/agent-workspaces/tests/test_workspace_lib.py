@@ -76,6 +76,18 @@ class TestWorkspaceLib(unittest.TestCase):
         reused = ensure_workspace("demo", remote, branch="main", session_id="s3")
         self.assertEqual(reused["slot_id"], first["slot_id"])
 
+        # Slot-local prepare-commit-msg hook for KB-Session trailers.
+        slot_hooks = self.agent_root / "workspaces" / "slots" / first["slot_id"] / "hooks"
+        self.assertTrue((slot_hooks / "prepare-commit-msg").is_file())
+        hooks_path = subprocess.run(
+            ["git", "config", "--get", "core.hooksPath"],
+            cwd=first["path"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        self.assertTrue(hooks_path.endswith("hooks") or hooks_path == ".githooks")
+
         lease = json.loads(
             (self.agent_root / "workspaces" / "slots" / first["slot_id"] / "lease.json").read_text(
                 encoding="utf-8"

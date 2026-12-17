@@ -305,6 +305,79 @@ def _refresh_checkout(mirror: Path, checkout: Path, branch: str, slot_id: str) -
     _run_git(["clean", "-fd"], cwd=checkout)
 
 
+# Stamped into every leased slot so agents cannot forget KB-Session trailers.
+_PREPARE_COMMIT_MSG_HOOK = """#!/bin/sh
+# Auto-installed by agent-workspaces ensure_workspace.
+# Appends KB-Session / KB-Job from env when missing (CI ingress routing).
+
+MSG_FILE=$1
+if [ -z "$MSG_FILE" ] || [ ! -f "$MSG_FILE" ]; then
+  exit 0
+fi
+
+# Chain repo-local hook if present (e.g. lint / ticket prefixes).
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
+REPO_HOOK="${ROOT}/.githooks/prepare-commit-msg"
+if [ -n "$ROOT" ] && [ -x "$REPO_HOOK" ]; then
+  # Avoid infinite loop when core.hooksPath already points at .githooks.
+  case "$(git config --get core.hooksPath 2>/dev/null || true)" in
+    .githooks|.githooks/|*/.githooks|*/.githooks/) ;;
+    *)
+      "$REPO_HOOK" "$@" || exit $?
+      ;;
+  esac
+fi
+
+append_trailer() {
+  key=$1
+  value=$2
+  [ -n "$value" ] || return 0
+  if grep -qE "^${key}:" "$MSG_FILE"; then
+    return 0
+  fi
+  if [ -s "$MSG_FILE" ] && [ "$(tail -c 1 "$MSG_FILE" | wc -l)" -eq 0 ]; then
+    printf '\\n' >> "$MSG_FILE"
+  fi
+  if ! grep -qE '^KB-Session:|^KB-Job:' "$MSG_FILE"; then
+    printf '\\n' >> "$MSG_FILE"
+  fi
+  printf '%s: %s\\n' "$key" "$value" >> "$MSG_FILE"
+}
+
+append_trailer "KB-Session" "${KB_SESSION_ID:-}"
+JOB_ID="${KB_JOB_ID:-${KB_QUERY_JOB_ID:-}}"
+append_trailer "KB-Job" "$JOB_ID"
+exit 0
+"""
+
+
+def _ensure_kb_session_hooks(checkout: Path, slot_dir: Path) -> None:
+    """Enable prepare-commit-msg that stamps KB-Session from env.
+
+    Prefer repo ``.githooks`` when present (tracked hook). Otherwise install a
+    slot-local hooks dir so the trailer still lands even before repos ship hooks.
+    """
+    repo_hooks = checkout / ".githooks"
+    repo_hook = repo_hooks / "prepare-commit-msg"
+    if repo_hooks.is_dir() and repo_hook.is_file():
+        try:
+            repo_hook.chmod(repo_hook.stat().st_mode | 0o111)
+        except OSError:
+            pass
+        _run_git(["config", "core.hooksPath", ".githooks"], cwd=checkout)
+        return
+
+    hooks_dir = slot_dir / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook_path = hooks_dir / "prepare-commit-msg"
+    hook_path.write_text(_PREPARE_COMMIT_MSG_HOOK, encoding="utf-8")
+    try:
+        hook_path.chmod(hook_path.stat().st_mode | 0o111)
+    except OSError:
+        pass
+    _run_git(["config", "core.hooksPath", str(hooks_dir.resolve())], cwd=checkout)
+
+
 def ensure_workspace(
     repo_id: str,
     remote_url: str,
@@ -343,6 +416,8 @@ def ensure_workspace(
         _attach_worktree(mirror, checkout, resolved_branch, slot_id)
     else:
         _refresh_checkout(mirror, checkout, resolved_branch, slot_id)
+
+    _ensure_kb_session_hooks(checkout, slot_dir)
 
     now = _utc_now()
     delete_after = _iso(now + timedelta(days=ttl_days))
